@@ -1,0 +1,44 @@
+{% extends 'base.html' %}
+{% block content %} 
+
+    <h2>Ingredient List</h2>
+    <a href="{% url 'ingredient_add' %}">Add Ingredient</a>
+    <table>
+        <thead>
+            <tr>
+                <th>Name</th>
+                <th>Unit</th>
+                <th>Quantity</th>
+                <th>Threshold</th>
+                <th>Status</th>
+                {% if user.is_superuser %}
+                    <th>Actions</th>
+                {% endif %}
+            </tr>
+        </thead>
+        <tbody>
+            {% for ingredient in ingredients %}
+                <tr>
+                    <td>{{ ingredient.name }}</td>
+                    <td>{{ ingredient.unit }}</td>
+                    <td>{{ ingredient.quantity }}</td>
+                    <td>{{ ingredient.low_stock_threshold }}</td>
+                    <td>
+                        {% if ingredient.quantity < ingredient.low_stock_threshold %}
+                            Low Stock
+                        {% else %}
+                            In Stock
+                        {% endif %}
+                    </td>
+                    {% if user.is_superuser %}
+                        <td>
+                            <a href="{% url 'ingredient_edit' ingredient.id %}">Edit</a> |
+                            <a href="{% url 'ingredient_delete' ingredient.id %}">Delete</a>
+                        </td>
+                    {% endif %}
+                </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+
+{% endblock %}

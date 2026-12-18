@@ -1,0 +1,10 @@
+{% extends 'base.html' %}
+{% block content %}
+    <h2>{% if ingredient %}Edit{% else %}Add{% endif %} Ingredient</h2>
+    <form method="post">
+        {% csrf_token %}
+        {{ form.as_p }}
+        <button type="submit">{% if ingredient %}Update{% else %}Add{% endif %}</button>
+    </form>
+    <a href="{% url 'ingredient_list' %}">Back to Ingredient List</a>
+{% endblock %}

@@ -1,0 +1,23 @@
+{% extends 'base.html' %}
+{% block content %}
+    <h2>Welcome, {{ user.username }}!</h2>
+    
+    {% if user.is_superuser %}
+        <h3>Admin Dashboard</h3>
+        <ul>
+            <li><a href="/admin/">Manage Users</a></li>
+            <li><a href="/ingredients/">Manage Ingredients</a></li>
+            <li>Manage Menu</li>
+            <li>Manage Order</li>
+        </ul>
+    {% else %}
+        <h3>Staff Dashboard</h3>
+        <ul>
+            <li><a href="/ingredients/">View Ingredients</a></li>   
+            <li><a href="/menu/">View Menu</a></li>
+            <li><a href="/orders/create/">Create Orders</a></li>
+            <li><a href="/orders/">My Orders</a></li>
+        </ul>
+    {% endif %}
+
+{% endblock %}
