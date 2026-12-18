@@ -1,0 +1,35 @@
+{% extends 'base.html' %}
+{% block title %}{% if staff_user %}Edit{% else %}Add{% endif %} Staff{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h2>{% if staff_user %}Edit staff account{% else %}Add staff account{% endif %}</h2>
+        <p>
+            {% if staff_user %}
+                Update details for <strong>{{ staff_user.username }}</strong>. The username cannot be changed.
+            {% else %}
+                The new person will be able to sign in with these details.
+            {% endif %}
+        </p>
+    </div>
+</div>
+
+<div class="row">
+    <div class="col-lg-7 col-xl-6">
+        <div class="card card-accent">
+            <div class="card-body p-4">
+                <form method="post" novalidate>
+                    {% csrf_token %}
+                    {% include '_form_fields.html' %}
+
+                    <button type="submit" class="btn btn-primary">
+                        {% if staff_user %}Update{% else %}Create account{% endif %}
+                    </button>
+                    <a href="{% url 'user_list' %}" class="btn btn-outline-secondary">Cancel</a>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

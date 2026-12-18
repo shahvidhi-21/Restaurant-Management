@@ -1,5 +1,6 @@
 from django import forms
-from django.contrib.auth.forms import AuthenticationForm
+from django.contrib.auth.forms import AuthenticationForm,UserCreationForm, SetPasswordForm
+from django.contrib.auth.models import User
 
 from .models import Ingrident
 
@@ -18,6 +19,50 @@ class LoginForm(AuthenticationForm):
             {'class': 'form-control', 'placeholder': 'Password'}
         )
 
+# For consistent UI styling  of form
+class BootstrapFormMixin:
+    """Adds the Bootstrap 'form-control' class to every field."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for field in self.fields.values():
+            field.widget.attrs.setdefault('class', 'form-control')
+
+# Authentication functionality for Staff Form
+class StaffCreateForm(BootstrapFormMixin, UserCreationForm):
+    class Meta(UserCreationForm.Meta):
+        model = User
+        fields = ('username', 'first_name', 'last_name', 'email')
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['first_name'].required = True
+        self.fields['password2'].label = 'Confirm password'
+
+    def save(self, commit=True):
+        user = super().save(commit=False)
+        # A staff account can never be created as admin from this form
+        user.is_staff = False
+        user.is_superuser = False
+        user.is_active = True
+        if commit:
+            user.save()
+        return user
+
+
+class StaffEditForm(BootstrapFormMixin, forms.ModelForm):
+    class Meta:
+        model = User
+        fields = ['first_name', 'last_name', 'email']
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['first_name'].required = True
+
+
+class StaffPasswordResetForm(BootstrapFormMixin, SetPasswordForm):
+    """Admin sets a new password for a staff member."""
+    
 class IngridentForm(forms.ModelForm):
     class Meta:
         model = Ingrident

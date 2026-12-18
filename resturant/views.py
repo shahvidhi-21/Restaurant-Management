@@ -1,4 +1,4 @@
-from django.shortcuts import render,redirect
+from django.shortcuts import render,redirect,get_object_or_404
 from django.contrib.auth import login,logout
 from django.contrib.auth.decorators import login_required
 from django.views.decorators.http import require_POST
@@ -7,7 +7,11 @@ from django.http import HttpResponseForbidden
 from django.contrib import messages
 from django.core.cache import cache
 from django.utils.http import url_has_allowed_host_and_scheme
-from .forms import LoginForm
+from .forms import LoginForm, IngridentForm,StaffCreateForm, StaffEditForm,StaffPasswordResetForm
+
+from django.contrib.auth.models import User
+from django.core.paginator import Paginator
+from django.db.models import Q
 
 from .models import Ingrident
 from .forms import IngridentForm
@@ -64,6 +68,116 @@ def logout_user(request):
     logout(request)
     return redirect('login')  # Redirect to the login page after logout
 
+# User management views for superusers only 
+@login_required
+def user_list(request):
+    if not request.user.is_superuser:
+        return HttpResponseForbidden("Access Denied")
+
+    users = User.objects.filter(is_superuser=False).order_by('username')
+
+    q = request.GET.get('q', '').strip()
+    status = request.GET.get('status', '')
+
+    if q:
+        users = users.filter(
+            Q(username__icontains=q) | Q(first_name__icontains=q) |
+            Q(last_name__icontains=q) | Q(email__icontains=q)
+        )
+    if status == 'active':
+        users = users.filter(is_active=True)
+    elif status == 'inactive':
+        users = users.filter(is_active=False)
+
+    paginator = Paginator(users, 10)
+    page_obj = paginator.get_page(request.GET.get('page'))
+
+    return render(request, 'user_list.html', {
+        'page_obj': page_obj,
+        'q': q,
+        'status': status,
+    })
+
+
+@login_required
+def user_add(request):
+    if not request.user.is_superuser:
+        return HttpResponseForbidden("Access Denied")
+
+    if request.method == 'POST':
+        form = StaffCreateForm(request.POST)
+        if form.is_valid():
+            new_user = form.save()
+            messages.success(request, f'Staff account "{new_user.username}" created.')
+            return redirect('user_list')
+        messages.error(request, 'Please correct the errors below.')
+    else:
+        form = StaffCreateForm()
+
+    return render(request, 'user_form.html', {'form': form})
+
+
+@login_required
+def user_edit(request, id):
+    if not request.user.is_superuser:
+        return HttpResponseForbidden("Access Denied")
+
+    # NOTE: never pass a variable called "user" to a template. It would replace
+    # the logged-in user that the navbar uses. We call it "staff_user" instead.
+    staff_user = get_object_or_404(User, id=id, is_superuser=False)
+
+    if request.method == 'POST':
+        form = StaffEditForm(request.POST, instance=staff_user)
+        if form.is_valid():
+            form.save()
+            messages.success(request, f'Staff account "{staff_user.username}" updated.')
+            return redirect('user_list')
+        messages.error(request, 'Please correct the errors below.')
+    else:
+        form = StaffEditForm(instance=staff_user)
+
+    return render(request, 'user_form.html', {'form': form, 'staff_user': staff_user})
+
+
+@login_required
+@require_POST
+def user_toggle_active(request, id):
+    if not request.user.is_superuser:
+        return HttpResponseForbidden("Access Denied")
+
+    # Admin accounts are excluded, so an admin can never deactivate themselves here
+    staff_user = get_object_or_404(User, id=id, is_superuser=False)
+
+    staff_user.is_active = not staff_user.is_active
+    staff_user.save(update_fields=['is_active'])
+
+    if staff_user.is_active:
+        messages.success(request, f'"{staff_user.username}" has been activated.')
+    else:
+        messages.success(request, f'"{staff_user.username}" has been deactivated and can no longer log in.')
+    return redirect('user_list')
+
+
+@login_required
+def user_reset_password(request, id):
+    if not request.user.is_superuser:
+        return HttpResponseForbidden("Access Denied")
+
+    staff_user = get_object_or_404(User, id=id, is_superuser=False)
+
+    if request.method == 'POST':
+        form = StaffPasswordResetForm(staff_user, request.POST)
+        if form.is_valid():
+            form.save()
+            messages.success(request, f'Password for "{staff_user.username}" has been reset.')
+            return redirect('user_list')
+        messages.error(request, 'Please correct the errors below.')
+    else:
+        form = StaffPasswordResetForm(staff_user)
+
+    return render(request, 'user_reset_password.html', {'form': form, 'staff_user': staff_user})
+
+# Ingredient management views 
 @login_required
 def ingredient_list(request):
     ingredients = Ingrident.objects.all()

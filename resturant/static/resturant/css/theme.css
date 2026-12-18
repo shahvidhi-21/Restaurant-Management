@@ -256,3 +256,9 @@ body.auth .content { flex: 0 1 auto; max-width: 460px; padding: 1.5rem 1rem; }
     --bs-pagination-active-border-color: var(--emerald);
     --bs-pagination-focus-box-shadow: 0 0 0 .2rem rgba(40, 125, 101, .18);
 }
+
+/* Inactive / neutral status badge */
+.status-inactive { color: var(--muted); background: #F3F4F6; }
+
+/* Password rules list inside forms */
+.help-text ul { padding-left: 1.1rem; margin-bottom: 0; }

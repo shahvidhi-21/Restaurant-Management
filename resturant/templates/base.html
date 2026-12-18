@@ -32,7 +32,11 @@
            href="{% url 'home' %}"><i class="bi bi-grid-1x2"></i> Dashboard</a>
         <a class="sidebar-link {% if 'ingredient' in request.resolver_match.url_name %}active{% endif %}"
            href="{% url 'ingredient_list' %}"><i class="bi bi-basket"></i> Ingredients</a>
-
+        {% if user.is_superuser %}
+        <div class="sidebar-label">Administration</div>
+        <a class="sidebar-link {% if 'user' in request.resolver_match.url_name %}active{% endif %}"
+           href="{% url 'user_list' %}"><i class="bi bi-people"></i> Users</a>
+        {% endif %}
         {# Menu, Orders and (admin) Users links are added as each feature is built #}
     </nav>
 

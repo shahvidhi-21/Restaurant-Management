@@ -10,9 +10,9 @@
         <h2 class="mt-1 mb-1">Welcome back, {{ user.first_name|default:user.username }}</h2>
         <p class="hero-text">
             {% if user.is_superuser %}
-                Keep an eye on stock levels and keep the kitchen running smoothly.
+            Keep an eye on stock levels and keep the kitchen running smoothly.
             {% else %}
-                Check what is in stock and keep service moving.
+            Check what is in stock and keep service moving.
             {% endif %}
         </p>
     </div>
@@ -26,14 +26,27 @@
                 <h5 class="mb-1">Ingredients</h5>
                 <p class="text-muted mb-3">
                     {% if user.is_superuser %}
-                        Manage ingredient stock and low-stock limits.
+                    Manage ingredient stock and low-stock limits.
                     {% else %}
-                        View current ingredient stock.
+                    View current ingredient stock.
                     {% endif %}
                 </p>
                 <a href="{% url 'ingredient_list' %}" class="btn btn-primary btn-sm">Open</a>
             </div>
         </div>
     </div>
+
+    {% if user.is_superuser %}
+        <div class="col-md-6 col-xl-4">
+            <div class="card quick-card h-100">
+                <div class="card-body">
+                    <span class="icon-box icon-box-gold mb-3"><i class="bi bi-people"></i></span>
+                    <h5 class="mb-1">Users</h5>
+                    <p class="text-muted mb-3">Create staff accounts, reset passwords and manage access.</p>
+                    <a href="{% url 'user_list' %}" class="btn btn-primary btn-sm">Open</a>
+                </div>
+            </div>
+        </div>
+        {% endif %}
 </div>
 {% endblock %}
