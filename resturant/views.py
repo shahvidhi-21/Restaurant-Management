@@ -228,32 +228,37 @@ def ingredient_list(request):
 def ingredient_add(request):
     if not request.user.is_superuser:
         return HttpResponseForbidden("You do not have permission to add ingredients.")
-    
+
     if request.method == 'POST':
         form = IngridentForm(request.POST)
         if form.is_valid():
-            form.save()
+            ingredient = form.save()
+            messages.success(request, f'Ingredient "{ingredient.name}" added successfully.')
             return redirect('ingredient_list')
+        messages.error(request, 'Please correct the errors below.')
     else:
         form = IngridentForm()
-    
+
     return render(request, 'ingredient_form.html', {'form': form})
 
+
 @login_required
-def ingredient_edit(request,id):
+def ingredient_edit(request, id):
     if not request.user.is_superuser:
         return HttpResponseForbidden("You do not have permission to edit ingredients.")
-    
-    ingredient = Ingrident.objects.get(id=id)
-    
+
+    ingredient = get_object_or_404(Ingrident, id=id)
+
     if request.method == 'POST':
         form = IngridentForm(request.POST, instance=ingredient)
         if form.is_valid():
             form.save()
+            messages.success(request, f'Ingredient "{ingredient.name}" updated successfully.')
             return redirect('ingredient_list')
+        messages.error(request, 'Please correct the errors below.')
     else:
         form = IngridentForm(instance=ingredient)
-    
+
     return render(request, 'ingredient_form.html', {'form': form, 'ingredient': ingredient})
 
 @login_required

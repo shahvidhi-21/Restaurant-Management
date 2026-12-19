@@ -311,3 +311,115 @@ class IngredientDeleteTests(TestCase):
     def test_unknown_id_gives_404(self):
         self.client.login(username='admin', password='pass12345')
         self.assertEqual(self.client.post(reverse('ingredient_delete', args=[9999])).status_code, 404)
+
+class IngredientFormTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_superuser('admin', 'a@example.com', 'pass12345')
+        self.staff = User.objects.create_user('staff', password='pass12345')
+        self.rice = Ingrident.objects.create(name='Rice', unit='g', quantity=2000, low_stock_threshold=10)
+        self.oil = Ingrident.objects.create(name='Oil', unit='ml', quantity=500, low_stock_threshold=10)
+
+    def login_admin(self):
+        self.client.login(username='admin', password='pass12345')
+
+    def data(self, **changes):
+        base = {'name': 'Salt', 'unit': 'g', 'quantity': 100, 'low_stock_threshold': 10}
+        base.update(changes)
+        return base
+
+    def test_admin_pages_open(self):
+        self.login_admin()
+        self.assertEqual(self.client.get(reverse('ingredient_add')).status_code, 200)
+        self.assertEqual(self.client.get(reverse('ingredient_edit', args=[self.rice.id])).status_code, 200)
+
+    def test_staff_cannot_add_or_edit(self):
+        self.client.login(username='staff', password='pass12345')
+        r1 = self.client.post(reverse('ingredient_add'), self.data())
+        r2 = self.client.post(reverse('ingredient_edit', args=[self.rice.id]), self.data(name='Hacked'))
+        self.assertEqual(r1.status_code, 403)
+        self.assertEqual(r2.status_code, 403)
+        self.assertFalse(Ingrident.objects.filter(name='Salt').exists())
+        self.rice.refresh_from_db()
+        self.assertEqual(self.rice.name, 'Rice')
+
+    def test_admin_adds_ingredient(self):
+        self.login_admin()
+        response = self.client.post(reverse('ingredient_add'), self.data())
+        self.assertRedirects(response, reverse('ingredient_list'))
+        self.assertTrue(Ingrident.objects.filter(name='Salt').exists())
+
+    def test_name_is_trimmed_and_spaces_collapsed(self):
+        self.login_admin()
+        self.client.post(reverse('ingredient_add'), self.data(name='  Olive    Oil '))
+        self.assertTrue(Ingrident.objects.filter(name='Olive Oil').exists())
+
+    def test_duplicate_name_ignoring_case_rejected(self):
+        self.login_admin()
+        response = self.client.post(reverse('ingredient_add'), self.data(name='rICE'))
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('name', response.context['form'].errors)
+        self.assertEqual(Ingrident.objects.filter(name__iexact='rice').count(), 1)
+
+    def test_bad_characters_in_name_rejected(self):
+        self.login_admin()
+        response = self.client.post(reverse('ingredient_add'), self.data(name='<script>alert(1)</script>'))
+        self.assertIn('name', response.context['form'].errors)
+        self.assertEqual(Ingrident.objects.count(), 2)
+
+    def test_too_short_name_rejected(self):
+        self.login_admin()
+        response = self.client.post(reverse('ingredient_add'), self.data(name='a'))
+        self.assertIn('name', response.context['form'].errors)
+
+    def test_negative_quantity_rejected(self):
+        self.login_admin()
+        response = self.client.post(reverse('ingredient_add'), self.data(quantity=-5))
+        self.assertIn('quantity', response.context['form'].errors)
+        self.assertFalse(Ingrident.objects.filter(name='Salt').exists())
+
+    def test_huge_quantity_rejected(self):
+        self.login_admin()
+        response = self.client.post(reverse('ingredient_add'), self.data(quantity=5_000_000))
+        self.assertIn('quantity', response.context['form'].errors)
+
+    def test_huge_threshold_rejected(self):
+        self.login_admin()
+        response = self.client.post(reverse('ingredient_add'), self.data(low_stock_threshold=5_000_000))
+        self.assertIn('low_stock_threshold', response.context['form'].errors)
+
+    def test_invalid_unit_rejected(self):
+        self.login_admin()
+        response = self.client.post(reverse('ingredient_add'), self.data(unit='kg'))
+        self.assertIn('unit', response.context['form'].errors)
+
+    def test_missing_unit_rejected(self):
+        self.login_admin()
+        response = self.client.post(reverse('ingredient_add'), self.data(unit=''))
+        self.assertIn('unit', response.context['form'].errors)
+
+    def test_edit_updates_values(self):
+        self.login_admin()
+        self.client.post(reverse('ingredient_edit', args=[self.rice.id]),
+                         self.data(name='Basmati Rice', quantity=1500))
+        self.rice.refresh_from_db()
+        self.assertEqual(self.rice.name, 'Basmati Rice')
+        self.assertEqual(self.rice.quantity, 1500)
+
+    def test_edit_keeping_same_name_is_allowed(self):
+        self.login_admin()
+        response = self.client.post(reverse('ingredient_edit', args=[self.rice.id]),
+                                    self.data(name='Rice', quantity=1800))
+        self.assertRedirects(response, reverse('ingredient_list'))
+        self.rice.refresh_from_db()
+        self.assertEqual(self.rice.quantity, 1800)
+
+    def test_edit_to_another_ingredients_name_rejected(self):
+        self.login_admin()
+        response = self.client.post(reverse('ingredient_edit', args=[self.rice.id]), self.data(name='oil'))
+        self.assertIn('name', response.context['form'].errors)
+        self.rice.refresh_from_db()
+        self.assertEqual(self.rice.name, 'Rice')
+
+    def test_edit_unknown_id_gives_404(self):
+        self.login_admin()
+        self.assertEqual(self.client.get(reverse('ingredient_edit', args=[9999])).status_code, 404)
