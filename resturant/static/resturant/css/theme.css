@@ -268,3 +268,7 @@ body.auth .content { flex: 0 1 auto; max-width: 460px; padding: 1.5rem 1rem; }
 .stat-value { font-size: 1.6rem; font-weight: 700; color: var(--forest); line-height: 1.1; }
 .icon-box-warning { background: var(--warning-soft); color: var(--warning); }
 .icon-box-success { background: var(--success-soft); color: var(--success); }
+
+/* Checkboxes and switches */
+.form-check-input:checked { background-color: var(--emerald); border-color: var(--emerald); }
+.form-check-input:focus { border-color: var(--emerald); box-shadow: 0 0 0 .2rem rgba(40, 125, 101, .18); }

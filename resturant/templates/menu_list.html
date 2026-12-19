@@ -1,0 +1,124 @@
+{% extends 'base.html' %}
+{% block title %}Menu{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h2>Menu</h2>
+        <p>
+            {% if user.is_superuser %}Manage items, prices and whether they can be ordered.{% else %}Items available to order.{% endif %}
+        </p>
+    </div>
+    {% if user.is_superuser %}
+        <a href="{% url 'menu_add' %}" class="btn btn-primary"><i class="bi bi-plus-lg"></i> Add menu item</a>
+    {% endif %}
+</div>
+
+<form method="get" class="row g-2 mb-3">
+    <div class="col-md-4">
+        <input type="text" name="q" value="{{ q }}" class="form-control" placeholder="Search by name">
+    </div>
+    <div class="col-md-3">
+        <select name="category" class="form-select">
+            <option value="">All categories</option>
+            {% for value, label in categories %}
+                <option value="{{ value }}" {% if category == value %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    {% if user.is_superuser %}
+    <div class="col-md-2">
+        <select name="status" class="form-select">
+            <option value="">All items</option>
+            <option value="active" {% if status == 'active' %}selected{% endif %}>Active</option>
+            <option value="inactive" {% if status == 'inactive' %}selected{% endif %}>Inactive</option>
+        </select>
+    </div>
+    {% endif %}
+    <div class="col-md-3">
+        <button type="submit" class="btn btn-outline-primary">Filter</button>
+        <a href="{% url 'menu_list' %}" class="btn btn-outline-secondary">Reset</a>
+    </div>
+</form>
+
+<div class="card table-card">
+    <div class="table-responsive">
+        <table class="table table-hover align-middle">
+            <thead>
+                <tr>
+                    <th>Item</th>
+                    <th>Category</th>
+                    <th>Price</th>
+                    {% if user.is_superuser %}<th>Status</th>{% endif %}
+                    {% if user.is_superuser %}<th class="text-end">Actions</th>{% endif %}
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in page_obj %}
+                <tr {% if not item.is_active %}class="text-muted"{% endif %}>
+                    <td class="fw-semibold">{{ item.name }}</td>
+                    <td>{{ item.get_category_display }}</td>
+                    <td>₹{{ item.price|floatformat:2 }}</td>
+                    {% if user.is_superuser %}
+                    <td>
+                        {% if item.is_active %}
+                            <span class="status-badge status-available">Active</span>
+                        {% else %}
+                            <span class="status-badge status-inactive">Inactive</span>
+                        {% endif %}
+                    </td>
+                    <td class="text-end text-nowrap">
+                        <a href="{% url 'menu_edit' item.id %}" class="btn btn-sm btn-outline-primary">Edit</a>
+                        <form method="post" action="{% url 'menu_toggle_active' item.id %}" class="d-inline"
+                              onsubmit="return confirm('{% if item.is_active %}Deactivate{% else %}Activate{% endif %} {{ item.name|escapejs }}?');">
+                            {% csrf_token %}
+                            <button type="submit"
+                                    class="btn btn-sm {% if item.is_active %}btn-outline-danger{% else %}btn-outline-primary{% endif %}">
+                                {% if item.is_active %}Deactivate{% else %}Activate{% endif %}
+                            </button>
+                        </form>
+                    </td>
+                    {% endif %}
+                </tr>
+                {% empty %}
+                <tr>
+                    <td colspan="5" class="text-center text-muted py-4">
+                        {% if q or category or status %}
+                            No menu items match your filters.
+                        {% else %}
+                            No menu items yet.
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+{% if page_obj.paginator.count %}
+<p class="text-muted small mt-2 mb-0">
+    {{ page_obj.paginator.count }} item{{ page_obj.paginator.count|pluralize }}
+</p>
+{% endif %}
+
+{% if page_obj.has_other_pages %}
+<nav class="mt-3">
+    <ul class="pagination justify-content-center">
+        {% if page_obj.has_previous %}
+            <li class="page-item">
+                <a class="page-link" href="?page={{ page_obj.previous_page_number }}&q={{ q|urlencode }}&category={{ category }}&status={{ status }}">Previous</a>
+            </li>
+        {% endif %}
+        <li class="page-item disabled">
+            <span class="page-link">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+        </li>
+        {% if page_obj.has_next %}
+            <li class="page-item">
+                <a class="page-link" href="?page={{ page_obj.next_page_number }}&q={{ q|urlencode }}&category={{ category }}&status={{ status }}">Next</a>
+            </li>
+        {% endif %}
+    </ul>
+</nav>
+{% endif %}
+{% endblock %}

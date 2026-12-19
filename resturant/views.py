@@ -7,13 +7,13 @@ from django.http import HttpResponseForbidden
 from django.contrib import messages
 from django.core.cache import cache
 from django.utils.http import url_has_allowed_host_and_scheme
-from .forms import LoginForm, IngridentForm,StaffCreateForm, StaffEditForm,StaffPasswordResetForm,ChangePasswordForm
+from .forms import LoginForm, IngridentForm,StaffCreateForm, StaffEditForm,StaffPasswordResetForm,ChangePasswordForm,MenuItemForm
 
 from django.contrib.auth.models import User
 from django.core.paginator import Paginator
 from django.db.models import Q,F, ProtectedError
 
-from .models import Ingrident
+from .models import Ingrident,MenuItem
 from .forms import IngridentForm
 # Create your views here.
 MAX_LOGIN_ATTEMPTS = 5
@@ -278,3 +278,92 @@ def ingredient_delete(request, id):
         return redirect('ingredient_list')
 
     return render(request, 'ingredient_delete.html', {'ingredient': ingredient})
+
+# Menu Item management views
+@login_required
+def menu_list(request):
+    items = MenuItem.objects.all().order_by('name')
+
+    # Staff only ever see active items
+    if not request.user.is_superuser:
+        items = items.filter(is_active=True)
+
+    q = request.GET.get('q', '').strip()
+    category = request.GET.get('category', '')
+    status = request.GET.get('status', '')
+
+    if q:
+        items = items.filter(name__icontains=q)
+    if category in dict(MenuItem.CATEGORY_CHOICES):
+        items = items.filter(category=category)
+    if request.user.is_superuser:
+        if status == 'active':
+            items = items.filter(is_active=True)
+        elif status == 'inactive':
+            items = items.filter(is_active=False)
+
+    paginator = Paginator(items, 10)
+    page_obj = paginator.get_page(request.GET.get('page'))
+
+    return render(request, 'menu_list.html', {
+        'page_obj': page_obj,
+        'q': q,
+        'category': category,
+        'status': status,
+        'categories': MenuItem.CATEGORY_CHOICES,
+    })
+
+
+@login_required
+def menu_add(request):
+    if not request.user.is_superuser:
+        return HttpResponseForbidden("You do not have permission to add menu items.")
+
+    if request.method == 'POST':
+        form = MenuItemForm(request.POST)
+        if form.is_valid():
+            item = form.save()
+            messages.success(request, f'Menu item "{item.name}" added successfully.')
+            return redirect('menu_list')
+        messages.error(request, 'Please correct the errors below.')
+    else:
+        form = MenuItemForm()
+
+    return render(request, 'menu_form.html', {'form': form})
+
+
+@login_required
+def menu_edit(request, id):
+    if not request.user.is_superuser:
+        return HttpResponseForbidden("You do not have permission to edit menu items.")
+
+    item = get_object_or_404(MenuItem, id=id)
+
+    if request.method == 'POST':
+        form = MenuItemForm(request.POST, instance=item)
+        if form.is_valid():
+            form.save()
+            messages.success(request, f'Menu item "{item.name}" updated successfully.')
+            return redirect('menu_list')
+        messages.error(request, 'Please correct the errors below.')
+    else:
+        form = MenuItemForm(instance=item)
+
+    return render(request, 'menu_form.html', {'form': form, 'item': item})
+
+
+@login_required
+@require_POST
+def menu_toggle_active(request, id):
+    if not request.user.is_superuser:
+        return HttpResponseForbidden("You do not have permission to change menu items.")
+
+    item = get_object_or_404(MenuItem, id=id)
+    item.is_active = not item.is_active
+    item.save(update_fields=['is_active'])
+
+    if item.is_active:
+        messages.success(request, f'"{item.name}" is now active and visible to staff.')
+    else:
+        messages.success(request, f'"{item.name}" is now inactive. It is hidden from staff and cannot be ordered.')
+    return redirect('menu_list')

@@ -35,7 +35,22 @@
             </div>
         </div>
     </div>
-
+        <div class="col-md-6 col-xl-4">
+        <div class="card quick-card h-100">
+            <div class="card-body">
+                <span class="icon-box mb-3"><i class="bi bi-journal-text"></i></span>
+                <h5 class="mb-1">Menu</h5>
+                <p class="text-muted mb-3">
+                    {% if user.is_superuser %}
+                        Manage menu items, prices and availability.
+                    {% else %}
+                        Browse the items you can sell today.
+                    {% endif %}
+                </p>
+                <a href="{% url 'menu_list' %}" class="btn btn-primary btn-sm">Open</a>
+            </div>
+        </div>
+    </div>
     {% if user.is_superuser %}
         <div class="col-md-6 col-xl-4">
             <div class="card quick-card h-100">

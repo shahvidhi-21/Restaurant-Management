@@ -1,8 +1,11 @@
+from decimal import Decimal
+
 from django.contrib.auth.models import User
 from django.core.cache import cache
-from django.test import TestCase,Client
+from django.test import Client, TestCase
 from django.urls import reverse
 
+from .models import Ingrident, MenuItem
 
 class AuthTests(TestCase):
     def setUp(self):
@@ -423,3 +426,167 @@ class IngredientFormTests(TestCase):
     def test_edit_unknown_id_gives_404(self):
         self.login_admin()
         self.assertEqual(self.client.get(reverse('ingredient_edit', args=[9999])).status_code, 404)
+
+class MenuItemTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_superuser('admin', 'a@example.com', 'pass12345')
+        self.staff = User.objects.create_user('staff', password='pass12345')
+        self.rice = MenuItem.objects.create(name='Paneer Rice', category='main', price=Decimal('180.00'))
+        self.sandwich = MenuItem.objects.create(name='Paneer Sandwich', category='snack', price=Decimal('120.00'))
+        self.old = MenuItem.objects.create(name='Old Special', category='other', price=Decimal('90.00'), is_active=False)
+
+    def login_admin(self):
+        self.client.login(username='admin', password='pass12345')
+
+    def login_staff(self):
+        self.client.login(username='staff', password='pass12345')
+
+    def data(self, **changes):
+        base = {'name': 'Cold Coffee', 'category': 'beverage', 'price': '90.00', 'is_active': 'on'}
+        base.update(changes)
+        return base
+
+    # ---- list and visibility ----
+    def test_list_requires_login(self):
+        self.assertEqual(self.client.get(reverse('menu_list')).status_code, 302)
+
+    def test_staff_sees_only_active_items(self):
+        self.login_staff()
+        response = self.client.get(reverse('menu_list'))
+        self.assertContains(response, 'Paneer Rice')
+        self.assertContains(response, 'Paneer Sandwich')
+        self.assertNotContains(response, 'Old Special')
+
+    def test_staff_cannot_see_inactive_by_changing_filter(self):
+        self.login_staff()
+        response = self.client.get(reverse('menu_list'), {'status': 'inactive'})
+        self.assertNotContains(response, 'Old Special')
+
+    def test_staff_has_no_action_buttons(self):
+        self.login_staff()
+        response = self.client.get(reverse('menu_list'))
+        self.assertNotContains(response, reverse('menu_add'))
+        self.assertNotContains(response, reverse('menu_edit', args=[self.rice.id]))
+        self.assertNotContains(response, reverse('menu_toggle_active', args=[self.rice.id]))
+
+    def test_admin_sees_all_items(self):
+        self.login_admin()
+        response = self.client.get(reverse('menu_list'))
+        self.assertContains(response, 'Paneer Rice')
+        self.assertContains(response, 'Old Special')
+
+    def test_search_category_and_status_filters(self):
+        self.login_admin()
+        r1 = self.client.get(reverse('menu_list'), {'q': 'sand'})
+        self.assertContains(r1, 'Paneer Sandwich')
+        self.assertNotContains(r1, 'Paneer Rice')
+        r2 = self.client.get(reverse('menu_list'), {'category': 'main'})
+        self.assertContains(r2, 'Paneer Rice')
+        self.assertNotContains(r2, 'Paneer Sandwich')
+        r3 = self.client.get(reverse('menu_list'), {'status': 'inactive'})
+        self.assertContains(r3, 'Old Special')
+        self.assertNotContains(r3, 'Paneer Rice')
+
+    # ---- add ----
+    def test_admin_adds_item(self):
+        self.login_admin()
+        response = self.client.post(reverse('menu_add'), self.data())
+        self.assertRedirects(response, reverse('menu_list'))
+        item = MenuItem.objects.get(name='Cold Coffee')
+        self.assertEqual(item.price, Decimal('90.00'))
+        self.assertTrue(item.is_active)
+
+    def test_unchecked_active_creates_inactive_item(self):
+        self.login_admin()
+        data = self.data()
+        del data['is_active']
+        self.client.post(reverse('menu_add'), data)
+        self.assertFalse(MenuItem.objects.get(name='Cold Coffee').is_active)
+
+    def test_staff_cannot_add_edit_or_toggle(self):
+        self.login_staff()
+        self.assertEqual(self.client.post(reverse('menu_add'), self.data()).status_code, 403)
+        self.assertEqual(self.client.post(reverse('menu_edit', args=[self.rice.id]), self.data(name='Hacked')).status_code, 403)
+        self.assertEqual(self.client.post(reverse('menu_toggle_active', args=[self.rice.id])).status_code, 403)
+        self.assertFalse(MenuItem.objects.filter(name='Cold Coffee').exists())
+        self.rice.refresh_from_db()
+        self.assertEqual(self.rice.name, 'Paneer Rice')
+        self.assertTrue(self.rice.is_active)
+
+    def test_name_is_trimmed_and_spaces_collapsed(self):
+        self.login_admin()
+        self.client.post(reverse('menu_add'), self.data(name='  Masala    Dosa '))
+        self.assertTrue(MenuItem.objects.filter(name='Masala Dosa').exists())
+
+    def test_duplicate_name_ignoring_case_rejected(self):
+        self.login_admin()
+        response = self.client.post(reverse('menu_add'), self.data(name='paneer RICE'))
+        self.assertIn('name', response.context['form'].errors)
+        self.assertEqual(MenuItem.objects.filter(name__iexact='paneer rice').count(), 1)
+
+    def test_bad_characters_in_name_rejected(self):
+        self.login_admin()
+        response = self.client.post(reverse('menu_add'), self.data(name='<b>hi</b>'))
+        self.assertIn('name', response.context['form'].errors)
+
+    def test_zero_negative_and_huge_prices_rejected(self):
+        self.login_admin()
+        for bad_price in ['0', '0.00', '-50', '200000']:
+            response = self.client.post(reverse('menu_add'), self.data(price=bad_price))
+            self.assertIn('price', response.context['form'].errors, msg=f'price {bad_price} was accepted')
+        self.assertFalse(MenuItem.objects.filter(name='Cold Coffee').exists())
+
+    def test_three_decimal_places_rejected(self):
+        self.login_admin()
+        response = self.client.post(reverse('menu_add'), self.data(price='99.999'))
+        self.assertIn('price', response.context['form'].errors)
+
+    def test_invalid_category_rejected(self):
+        self.login_admin()
+        response = self.client.post(reverse('menu_add'), self.data(category='pizza'))
+        self.assertIn('category', response.context['form'].errors)
+
+    # ---- edit ----
+    def test_edit_updates_price(self):
+        self.login_admin()
+        self.client.post(reverse('menu_edit', args=[self.rice.id]),
+                         self.data(name='Paneer Rice', category='main', price='200.00'))
+        self.rice.refresh_from_db()
+        self.assertEqual(self.rice.price, Decimal('200.00'))
+
+    def test_edit_keeping_same_name_allowed(self):
+        self.login_admin()
+        response = self.client.post(reverse('menu_edit', args=[self.rice.id]),
+                                    self.data(name='Paneer Rice', category='main'))
+        self.assertRedirects(response, reverse('menu_list'))
+
+    def test_edit_to_another_items_name_rejected(self):
+        self.login_admin()
+        response = self.client.post(reverse('menu_edit', args=[self.rice.id]),
+                                    self.data(name='paneer sandwich', category='main'))
+        self.assertIn('name', response.context['form'].errors)
+        self.rice.refresh_from_db()
+        self.assertEqual(self.rice.name, 'Paneer Rice')
+
+    def test_edit_unknown_id_gives_404(self):
+        self.login_admin()
+        self.assertEqual(self.client.get(reverse('menu_edit', args=[9999])).status_code, 404)
+
+    # ---- activate / deactivate ----
+    def test_toggle_flips_active_status(self):
+        self.login_admin()
+        self.client.post(reverse('menu_toggle_active', args=[self.rice.id]))
+        self.rice.refresh_from_db()
+        self.assertFalse(self.rice.is_active)
+        self.client.post(reverse('menu_toggle_active', args=[self.rice.id]))
+        self.rice.refresh_from_db()
+        self.assertTrue(self.rice.is_active)
+
+    def test_toggle_needs_post(self):
+        self.login_admin()
+        response = self.client.get(reverse('menu_toggle_active', args=[self.rice.id]))
+        self.assertEqual(response.status_code, 405)
+
+    def test_toggle_unknown_id_gives_404(self):
+        self.login_admin()
+        self.assertEqual(self.client.post(reverse('menu_toggle_active', args=[9999])).status_code, 404)

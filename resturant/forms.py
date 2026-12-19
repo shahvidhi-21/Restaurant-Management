@@ -1,12 +1,14 @@
 import re
+from decimal import Decimal
 
 from django import forms
 from django.contrib.auth.forms import AuthenticationForm, UserCreationForm,SetPasswordForm, PasswordChangeForm
 from django.contrib.auth.models import User
 
-from .models import Ingrident
+from .models import Ingrident,MenuItem
 
 MAX_VALUE = 1_000_000
+MAX_PRICE = Decimal('100000.00')
 NAME_PATTERN = re.compile(r"[\w \-'().&]+")
 
 
@@ -139,3 +141,45 @@ class ChangePasswordForm(BootstrapFormMixin, PasswordChangeForm):
                 'Your new password must be different from your current password.'
             )
         return new_password
+
+class MenuItemForm(BootstrapFormMixin, forms.ModelForm):
+    class Meta:
+        model = MenuItem
+        fields = ['name', 'category', 'price', 'is_active']
+        labels = {
+            'name': 'Item name',
+            'category': 'Category',
+            'price': 'Selling price (₹)',
+            'is_active': 'Active (visible to staff and can be ordered)',
+        }
+        widgets = {
+            'name': forms.TextInput(attrs={'placeholder': 'e.g. Paneer Rice'}),
+            'category': forms.Select(attrs={'class': 'form-select'}),
+            'price': forms.NumberInput(attrs={'step': '0.01', 'min': '0.01'}),
+            'is_active': forms.CheckboxInput(attrs={'class': 'form-check-input'}),
+        }
+
+    def clean_name(self):
+        name = ' '.join(self.cleaned_data['name'].split())
+
+        if len(name) < 2:
+            raise forms.ValidationError('Name must be at least 2 characters long.')
+        if not NAME_PATTERN.fullmatch(name):
+            raise forms.ValidationError(
+                "Name can contain letters, numbers, spaces and - ' ( ) . & only."
+            )
+
+        duplicates = MenuItem.objects.filter(name__iexact=name)
+        if self.instance.pk:
+            duplicates = duplicates.exclude(pk=self.instance.pk)
+        if duplicates.exists():
+            raise forms.ValidationError('A menu item with this name already exists.')
+        return name
+
+    def clean_price(self):
+        price = self.cleaned_data['price']
+        if price <= 0:
+            raise forms.ValidationError('Price must be greater than zero.')
+        if price > MAX_PRICE:
+            raise forms.ValidationError(f'Price cannot be more than ₹{MAX_PRICE}.')
+        return price

@@ -6,8 +6,16 @@
 
 {% for field in form %}
     <div class="mb-3">
-        <label class="form-label" for="{{ field.id_for_label }}">{{ field.label }}</label>
-        {{ field }}
+        {% if field.widget_type == 'checkbox' %}
+            <div class="form-check form-switch">
+                {{ field }}
+                <label class="form-check-label" for="{{ field.id_for_label }}">{{ field.label }}</label>
+            </div>
+        {% else %}
+            <label class="form-label" for="{{ field.id_for_label }}">{{ field.label }}</label>
+            {{ field }}
+        {% endif %}
+
         {% if field.help_text %}
             <div class="help-text mt-1">{{ field.help_text }}</div>
         {% endif %}

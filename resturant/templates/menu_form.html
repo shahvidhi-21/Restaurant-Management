@@ -1,0 +1,49 @@
+{% extends 'base.html' %}
+{% block title %}{% if item %}Edit{% else %}Add{% endif %} Menu Item{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h2>{% if item %}Edit menu item{% else %}Add menu item{% endif %}</h2>
+        <p>
+            {% if item %}
+                Update details for <strong>{{ form.initial.name }}</strong>.
+            {% else %}
+                Create something your restaurant sells.
+            {% endif %}
+        </p>
+    </div>
+</div>
+
+<div class="row g-3">
+    <div class="col-lg-7 col-xl-6">
+        <div class="card card-accent">
+            <div class="card-body p-4">
+                <form method="post" novalidate>
+                    {% csrf_token %}
+                    {% include '_form_fields.html' %}
+
+                    <button type="submit" class="btn btn-primary">
+                        {% if item %}Update{% else %}Add item{% endif %}
+                    </button>
+                    <a href="{% url 'menu_list' %}" class="btn btn-outline-secondary">Cancel</a>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-5 col-xl-4">
+        <div class="card">
+            <div class="card-body">
+                <span class="icon-box icon-box-gold mb-3"><i class="bi bi-lightbulb"></i></span>
+                <h5>Good to know</h5>
+                <ul class="text-muted small ps-3 mb-0">
+                    <li class="mb-2"><strong>Inactive</strong> items are hidden from staff and cannot be ordered.</li>
+                    <li class="mb-2">Items are deactivated instead of deleted, so past orders stay accurate.</li>
+                    <li>The ingredients each serving uses are added in the recipe step.</li>
+                </ul>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
