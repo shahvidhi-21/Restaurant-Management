@@ -1,6 +1,6 @@
 from django.contrib.auth.models import User
 from django.core.cache import cache
-from django.test import TestCase
+from django.test import TestCase,Client
 from django.urls import reverse
 
 
@@ -152,3 +152,162 @@ class UserManagementTests(TestCase):
         self.client.logout()
         self.assertFalse(self.client.login(username='waiter', password='pass12345'))
         self.assertTrue(self.client.login(username='waiter', password='NewStr0ng!Pass#77'))
+
+class ChangePasswordTests(TestCase):
+    OLD = 'OldPass!2026x'
+    NEW = 'NewStr0ng!Pass#77'
+
+    def setUp(self):
+        self.user = User.objects.create_user('staff', password=self.OLD)
+        self.url = reverse('change_password')
+
+    def data(self, old=None, new1=None, new2=None):
+        new1 = new1 or self.NEW
+        return {
+            'old_password': old or self.OLD,
+            'new_password1': new1,
+            'new_password2': new2 or new1,
+        }
+
+    def test_requires_login(self):
+        self.assertEqual(self.client.get(self.url).status_code, 302)
+
+    def test_success_changes_password_and_stays_logged_in(self):
+        self.client.login(username='staff', password=self.OLD)
+        response = self.client.post(self.url, self.data())
+        self.assertRedirects(response, reverse('home'))
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(self.NEW))
+        self.assertEqual(self.client.get(reverse('home')).status_code, 200)
+
+    def test_wrong_old_password_rejected(self):
+        self.client.login(username='staff', password=self.OLD)
+        self.client.post(self.url, self.data(old='not-my-password'))
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(self.OLD))
+
+    def test_same_password_rejected(self):
+        self.client.login(username='staff', password=self.OLD)
+        self.client.post(self.url, self.data(new1=self.OLD))
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(self.OLD))
+
+    def test_weak_password_rejected(self):
+        self.client.login(username='staff', password=self.OLD)
+        self.client.post(self.url, self.data(new1='12345678'))
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(self.OLD))
+
+    def test_mismatched_confirmation_rejected(self):
+        self.client.login(username='staff', password=self.OLD)
+        self.client.post(self.url, self.data(new2='Different!Pass#88'))
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(self.OLD))
+
+    def test_other_sessions_are_signed_out(self):
+        other_device = Client()
+        other_device.login(username='staff', password=self.OLD)
+        self.assertEqual(other_device.get(reverse('home')).status_code, 200)
+
+        self.client.login(username='staff', password=self.OLD)
+        self.client.post(self.url, self.data())
+
+        self.assertEqual(other_device.get(reverse('home')).status_code, 302)
+
+from .models import Ingrident
+
+
+class IngredientListTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_superuser('admin', 'a@example.com', 'pass12345')
+        self.staff = User.objects.create_user('staff', password='pass12345')
+        self.rice = Ingrident.objects.create(name='Rice', unit='g', quantity=2000, low_stock_threshold=10)
+        self.paneer = Ingrident.objects.create(name='Paneer', unit='g', quantity=1000, low_stock_threshold=10)
+        self.bread = Ingrident.objects.create(name='Bread', unit='pcs', quantity=8, low_stock_threshold=10)
+
+    def login_admin(self):
+        self.client.login(username='admin', password='pass12345')
+
+    def login_staff(self):
+        self.client.login(username='staff', password='pass12345')
+
+    def test_list_requires_login(self):
+        self.assertEqual(self.client.get(reverse('ingredient_list')).status_code, 302)
+
+    def test_staff_sees_list_without_action_buttons(self):
+        self.login_staff()
+        response = self.client.get(reverse('ingredient_list'))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Rice')
+        self.assertNotContains(response, reverse('ingredient_add'))
+        self.assertNotContains(response, reverse('ingredient_edit', args=[self.rice.id]))
+        self.assertNotContains(response, reverse('ingredient_delete', args=[self.rice.id]))
+
+    def test_admin_sees_action_buttons(self):
+        self.login_admin()
+        response = self.client.get(reverse('ingredient_list'))
+        self.assertContains(response, reverse('ingredient_add'))
+        self.assertContains(response, reverse('ingredient_edit', args=[self.rice.id]))
+
+    def test_summary_counts(self):
+        self.login_admin()
+        response = self.client.get(reverse('ingredient_list'))
+        self.assertEqual(response.context['total_count'], 3)
+        self.assertEqual(response.context['low_count'], 1)
+        self.assertEqual(response.context['available_count'], 2)
+
+    def test_search_by_name(self):
+        self.login_admin()
+        response = self.client.get(reverse('ingredient_list'), {'q': 'bre'})
+        self.assertContains(response, 'Bread')
+        self.assertNotContains(response, 'Rice')
+
+    def test_low_stock_filter(self):
+        self.login_admin()
+        response = self.client.get(reverse('ingredient_list'), {'status': 'low'})
+        self.assertContains(response, 'Bread')
+        self.assertNotContains(response, 'Rice')
+        self.assertNotContains(response, 'Paneer')
+
+    def test_available_filter(self):
+        self.login_admin()
+        response = self.client.get(reverse('ingredient_list'), {'status': 'available'})
+        self.assertContains(response, 'Rice')
+        self.assertNotContains(response, 'Bread')
+
+    def test_pagination_ten_per_page(self):
+        for n in range(1, 13):
+            Ingrident.objects.create(name=f'Item {n:02d}', unit='g', quantity=100, low_stock_threshold=10)
+        self.login_admin()
+        page1 = self.client.get(reverse('ingredient_list'))
+        page2 = self.client.get(reverse('ingredient_list'), {'page': 2})
+        self.assertEqual(len(page1.context['page_obj']), 10)
+        self.assertEqual(len(page2.context['page_obj']), 5)
+
+
+class IngredientDeleteTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_superuser('admin', 'a@example.com', 'pass12345')
+        self.staff = User.objects.create_user('staff', password='pass12345')
+        self.rice = Ingrident.objects.create(name='Rice', unit='g', quantity=2000, low_stock_threshold=10)
+
+    def test_get_shows_confirmation_and_keeps_data(self):
+        self.client.login(username='admin', password='pass12345')
+        response = self.client.get(reverse('ingredient_delete', args=[self.rice.id]))
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(Ingrident.objects.filter(pk=self.rice.pk).exists())
+
+    def test_post_deletes(self):
+        self.client.login(username='admin', password='pass12345')
+        self.client.post(reverse('ingredient_delete', args=[self.rice.id]))
+        self.assertFalse(Ingrident.objects.filter(pk=self.rice.pk).exists())
+
+    def test_staff_cannot_delete(self):
+        self.client.login(username='staff', password='pass12345')
+        self.assertEqual(self.client.get(reverse('ingredient_delete', args=[self.rice.id])).status_code, 403)
+        self.assertEqual(self.client.post(reverse('ingredient_delete', args=[self.rice.id])).status_code, 403)
+        self.assertTrue(Ingrident.objects.filter(pk=self.rice.pk).exists())
+
+    def test_unknown_id_gives_404(self):
+        self.client.login(username='admin', password='pass12345')
+        self.assertEqual(self.client.post(reverse('ingredient_delete', args=[9999])).status_code, 404)

@@ -1,5 +1,5 @@
 from django.shortcuts import render,redirect,get_object_or_404
-from django.contrib.auth import login,logout
+from django.contrib.auth import login,logout,update_session_auth_hash
 from django.contrib.auth.decorators import login_required
 from django.views.decorators.http import require_POST
 from django.http import HttpResponseForbidden
@@ -7,11 +7,11 @@ from django.http import HttpResponseForbidden
 from django.contrib import messages
 from django.core.cache import cache
 from django.utils.http import url_has_allowed_host_and_scheme
-from .forms import LoginForm, IngridentForm,StaffCreateForm, StaffEditForm,StaffPasswordResetForm
+from .forms import LoginForm, IngridentForm,StaffCreateForm, StaffEditForm,StaffPasswordResetForm,ChangePasswordForm
 
 from django.contrib.auth.models import User
 from django.core.paginator import Paginator
-from django.db.models import Q
+from django.db.models import Q,F, ProtectedError
 
 from .models import Ingrident
 from .forms import IngridentForm
@@ -157,7 +157,7 @@ def user_toggle_active(request, id):
         messages.success(request, f'"{staff_user.username}" has been deactivated and can no longer log in.')
     return redirect('user_list')
 
-
+# For Admin 
 @login_required
 def user_reset_password(request, id):
     if not request.user.is_superuser:
@@ -177,11 +177,52 @@ def user_reset_password(request, id):
 
     return render(request, 'user_reset_password.html', {'form': form, 'staff_user': staff_user})
 
+#For Staff
+@login_required
+def change_password(request):
+    if request.method == 'POST':
+        form = ChangePasswordForm(request.user, request.POST)
+        if form.is_valid():
+            user = form.save()
+            update_session_auth_hash(request, user)   # keep this session logged in
+            messages.success(request, 'Your password has been changed.')
+            return redirect('home')
+        messages.error(request, 'Please correct the errors below.')
+    else:
+        form = ChangePasswordForm(request.user)
+
+    return render(request, 'change_password.html', {'form': form})
+
 # Ingredient management views 
 @login_required
 def ingredient_list(request):
-    ingredients = Ingrident.objects.all()
-    return render(request, 'ingredient_list.html', {'ingredients': ingredients})
+    all_items = Ingrident.objects.all()
+    total_count = all_items.count()
+    low_count = all_items.filter(quantity__lte=F('low_stock_threshold')).count()
+
+    ingredients = all_items.order_by('name')
+
+    q = request.GET.get('q', '').strip()
+    status = request.GET.get('status', '')
+
+    if q:
+        ingredients = ingredients.filter(name__icontains=q)
+    if status == 'low':
+        ingredients = ingredients.filter(quantity__lte=F('low_stock_threshold'))
+    elif status == 'available':
+        ingredients = ingredients.filter(quantity__gt=F('low_stock_threshold'))
+
+    paginator = Paginator(ingredients, 10)
+    page_obj = paginator.get_page(request.GET.get('page'))
+
+    return render(request, 'ingredient_list.html', {
+        'page_obj': page_obj,
+        'q': q,
+        'status': status,
+        'total_count': total_count,
+        'low_count': low_count,
+        'available_count': total_count - low_count,
+    })
 
 @login_required
 def ingredient_add(request):
@@ -216,10 +257,19 @@ def ingredient_edit(request,id):
     return render(request, 'ingredient_form.html', {'form': form, 'ingredient': ingredient})
 
 @login_required
-def ingredient_delete(request,id):
+def ingredient_delete(request, id):
     if not request.user.is_superuser:
         return HttpResponseForbidden("You do not have permission to delete ingredients.")
-    
-    ingredient = Ingrident.objects.get(id=id)
-    ingredient.delete()
-    return redirect('ingredient_list')
+
+    ingredient = get_object_or_404(Ingrident, id=id)
+
+    if request.method == 'POST':
+        name = ingredient.name
+        try:
+            ingredient.delete()
+            messages.success(request, f'Ingredient "{name}" deleted.')
+        except ProtectedError:
+            messages.error(request, f'"{name}" is used in a recipe and cannot be deleted.')
+        return redirect('ingredient_list')
+
+    return render(request, 'ingredient_delete.html', {'ingredient': ingredient})

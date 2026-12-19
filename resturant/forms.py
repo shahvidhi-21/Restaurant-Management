@@ -1,5 +1,5 @@
 from django import forms
-from django.contrib.auth.forms import AuthenticationForm,UserCreationForm, SetPasswordForm
+from django.contrib.auth.forms import AuthenticationForm,UserCreationForm, SetPasswordForm,PasswordChangeForm
 from django.contrib.auth.models import User
 
 from .models import Ingrident
@@ -59,9 +59,22 @@ class StaffEditForm(BootstrapFormMixin, forms.ModelForm):
         super().__init__(*args, **kwargs)
         self.fields['first_name'].required = True
 
-
+# For admin (admin creates an account with a temporary password)
 class StaffPasswordResetForm(BootstrapFormMixin, SetPasswordForm):
     """Admin sets a new password for a staff member."""
+
+# For staff (staff member signs in and uses Change password to set their own password)
+class ChangePasswordForm(BootstrapFormMixin, PasswordChangeForm):
+    """A logged-in user changes their own password."""
+
+    def clean_new_password1(self):
+        new_password = self.cleaned_data.get('new_password1')
+        old_password = self.data.get('old_password')
+        if new_password and old_password and new_password == old_password:
+            raise forms.ValidationError(
+                'Your new password must be different from your current password.'
+            )
+        return new_password
     
 class IngridentForm(forms.ModelForm):
     class Meta:

@@ -262,3 +262,9 @@ body.auth .content { flex: 0 1 auto; max-width: 460px; padding: 1.5rem 1rem; }
 
 /* Password rules list inside forms */
 .help-text ul { padding-left: 1.1rem; margin-bottom: 0; }
+
+/* Summary cards */
+.stat-label { font-size: .8rem; font-weight: 500; color: var(--muted); }
+.stat-value { font-size: 1.6rem; font-weight: 700; color: var(--forest); line-height: 1.1; }
+.icon-box-warning { background: var(--warning-soft); color: var(--warning); }
+.icon-box-success { background: var(--success-soft); color: var(--success); }

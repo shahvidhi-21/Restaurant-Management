@@ -1,11 +1,32 @@
 {% extends 'base.html' %}
-{% block content %}
-    <h2>Delete Ingredient</h2>
-    <p>Are you sure you want to delete the ingredient "{{ ingredient.name }}"?</p>
-    <form method="post">
-        {% csrf_token %}
-        <button type="submit">Confirm Delete</button>
-        <a href="{% url 'ingredient_list' %}">Cancel</a>
-    </form>
+{% block title %}Delete Ingredient{% endblock %}
 
+{% block content %}
+<div class="page-header">
+    <div>
+        <h2>Delete ingredient</h2>
+        <p>Please confirm before removing this ingredient.</p>
+    </div>
+</div>
+
+<div class="row">
+    <div class="col-lg-7 col-xl-6">
+        <div class="card" style="border-top: 3px solid var(--danger);">
+            <div class="card-body p-4">
+                <p class="mb-1">You are about to delete:</p>
+                <h4 class="mb-3">{{ ingredient.name }}</h4>
+                <p class="text-muted">
+                    Current stock: <strong>{{ ingredient.quantity }} {{ ingredient.unit }}</strong>.
+                    This cannot be undone. An ingredient that is used in a menu recipe cannot be deleted.
+                </p>
+
+                <form method="post">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-danger">Yes, delete</button>
+                    <a href="{% url 'ingredient_list' %}" class="btn btn-outline-secondary">Cancel</a>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
 {% endblock %}
