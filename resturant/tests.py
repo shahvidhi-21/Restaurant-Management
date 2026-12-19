@@ -4,7 +4,8 @@ from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.test import Client, TestCase
 from django.urls import reverse
-
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from .models import Ingrident, MenuItem, Recipe
 
 class AuthTests(TestCase):
@@ -778,3 +779,143 @@ class RecipeTests(TestCase):
         self.client.post(reverse('ingredient_edit', args=[self.rice.id]), data)
         self.rice.refresh_from_db()
         self.assertEqual(self.rice.quantity, 1800)
+
+class AvailabilityTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_superuser('admin', 'a@example.com', 'pass12345')
+        self.staff = User.objects.create_user('staff', password='pass12345')
+        self.rice = Ingrident.objects.create(name='Rice', unit='g', quantity=2000, low_stock_threshold=10)
+        self.paneer = Ingrident.objects.create(name='Paneer', unit='g', quantity=1000, low_stock_threshold=10)
+        self.oil = Ingrident.objects.create(name='Oil', unit='ml', quantity=500, low_stock_threshold=10)
+        self.bread = Ingrident.objects.create(name='Bread', unit='pcs', quantity=20, low_stock_threshold=10)
+
+        self.pr = MenuItem.objects.create(name='Paneer Rice', category='main', price=Decimal('180.00'))
+        self.ps = MenuItem.objects.create(name='Paneer Sandwich', category='snack', price=Decimal('120.00'))
+        self.bare = MenuItem.objects.create(name='Bare Item', category='other', price=Decimal('50.00'))
+
+        for ingredient, qty in [(self.rice, 200), (self.paneer, 100), (self.oil, 20)]:
+            Recipe.objects.create(menu_item=self.pr, ingredient=ingredient, quantity_required=qty)
+        for ingredient, qty in [(self.bread, 2), (self.paneer, 80), (self.oil, 10)]:
+            Recipe.objects.create(menu_item=self.ps, ingredient=ingredient, quantity_required=qty)
+
+    def set_stock(self, **quantities):
+        for name, quantity in quantities.items():
+            Ingrident.objects.filter(name=name).update(quantity=quantity)
+
+    def servings(self, item):
+        return MenuItem.objects.get(pk=item.pk).availability()
+
+    # ---- the calculation ----
+    def test_sample_data_gives_ten_servings_each(self):
+        self.assertEqual(self.servings(self.pr)[0], 10)
+        self.assertEqual(self.servings(self.ps)[0], 10)
+
+    def test_ties_list_every_limiting_ingredient(self):
+        servings, limiting = self.servings(self.pr)
+        self.assertEqual(servings, 10)
+        self.assertEqual(limiting, ['Paneer', 'Rice'])      # sorted by name
+        self.assertEqual(self.servings(self.ps), (10, ['Bread']))
+
+    def test_bottleneck_is_the_smallest_ingredient(self):
+        self.set_stock(Paneer=700)
+        self.assertEqual(self.servings(self.pr), (7, ['Paneer']))
+
+    def test_whole_number_division_rounds_down(self):
+        self.set_stock(Rice=250, Paneer=5000, Oil=5000)
+        self.assertEqual(self.servings(self.pr)[0], 1)
+
+    def test_exactly_enough_and_one_short(self):
+        self.set_stock(Rice=200, Paneer=100, Oil=20)
+        self.assertEqual(self.servings(self.pr)[0], 1)
+        self.set_stock(Rice=199)
+        self.assertEqual(self.servings(self.pr), (0, ['Rice']))
+
+    def test_zero_stock_gives_zero_servings(self):
+        self.set_stock(Oil=0)
+        self.assertEqual(self.servings(self.pr), (0, ['Oil']))
+        self.assertEqual(self.servings(self.ps), (0, ['Oil']))
+
+    def test_item_without_recipe_has_zero_servings(self):
+        self.assertEqual(self.servings(self.bare), (0, []))
+
+    def test_matches_the_demo_scenario_after_the_order(self):
+        # stock left after 2 Paneer Rice + 3 Paneer Sandwich
+        self.set_stock(Rice=1600, Paneer=560, Oil=430, Bread=14)
+        self.assertEqual(self.servings(self.pr), (5, ['Paneer']))
+        self.assertEqual(self.servings(self.ps), (7, ['Bread', 'Paneer']))
+
+    # ---- menu list ----
+    def test_menu_list_shows_servings(self):
+        self.client.login(username='staff', password='pass12345')
+        response = self.client.get(reverse('menu_list'))
+        found = {i.name: i.servings for i in response.context['page_obj']}
+        self.assertEqual(found['Paneer Rice'], 10)
+        self.assertEqual(found['Paneer Sandwich'], 10)
+        self.assertEqual(found['Bare Item'], 0)
+        self.assertContains(response, '10 servings')
+
+    def test_staff_sees_unavailable_but_no_internal_details(self):
+        self.client.login(username='staff', password='pass12345')
+        response = self.client.get(reverse('menu_list'))
+        self.assertContains(response, 'Unavailable')
+        self.assertNotContains(response, 'No recipe')
+        self.assertNotContains(response, 'Limited by')
+
+    def test_admin_sees_no_recipe_and_limiting_ingredient(self):
+        self.client.login(username='admin', password='pass12345')
+        response = self.client.get(reverse('menu_list'))
+        self.assertContains(response, 'No recipe')
+        self.assertContains(response, 'Limited by Paneer, Rice')
+
+    def test_out_of_stock_label(self):
+        self.set_stock(Oil=0)
+        for username in ('staff', 'admin'):
+            self.client.login(username=username, password='pass12345')
+            response = self.client.get(reverse('menu_list'))
+            self.assertContains(response, 'Out of stock')
+            self.client.logout()
+
+    def test_low_servings_use_singular_and_plural(self):
+        self.set_stock(Paneer=100, Rice=5000, Oil=5000, Bread=5000)
+        self.client.login(username='staff', password='pass12345')
+        response = self.client.get(reverse('menu_list'))
+        self.assertContains(response, '1 serving<')       # Paneer Rice: 100 // 100
+        self.assertContains(response, '1 serving')
+
+    def test_availability_follows_live_stock_changes(self):
+        self.client.login(username='admin', password='pass12345')
+        before = self.client.get(reverse('menu_list')).context['page_obj']
+        self.assertEqual({i.name: i.servings for i in before}['Paneer Rice'], 10)
+        self.set_stock(Paneer=300)
+        after = self.client.get(reverse('menu_list')).context['page_obj']
+        self.assertEqual({i.name: i.servings for i in after}['Paneer Rice'], 3)
+
+    def test_menu_list_query_count_does_not_grow_with_items(self):
+        self.client.login(username='admin', password='pass12345')
+        self.client.get(reverse('menu_list'))                       # warm up
+        with CaptureQueriesContext(connection) as small:
+            self.client.get(reverse('menu_list'))
+
+        for n in range(5):
+            item = MenuItem.objects.create(name=f'Extra {n}', category='other', price=Decimal('10.00'))
+            Recipe.objects.create(menu_item=item, ingredient=self.rice, quantity_required=10)
+
+        with CaptureQueriesContext(connection) as large:
+            self.client.get(reverse('menu_list'))
+        self.assertEqual(len(small), len(large))
+
+    # ---- recipe page ----
+    def test_recipe_page_shows_summary_and_per_ingredient_servings(self):
+        self.client.login(username='staff', password='pass12345')
+        response = self.client.get(reverse('menu_recipe', args=[self.pr.id]))
+        self.assertEqual(response.context['servings'], 10)
+        self.assertEqual(response.context['limiting'], 'Paneer, Rice')
+        per_line = {l.ingredient.name: l.servings_possible() for l in response.context['lines']}
+        self.assertEqual(per_line, {'Rice': 10, 'Paneer': 10, 'Oil': 25})
+        self.assertContains(response, 'Can make right now')
+
+    def test_recipe_page_without_lines_has_no_summary(self):
+        self.client.login(username='admin', password='pass12345')
+        response = self.client.get(reverse('menu_recipe', args=[self.bare.id]))
+        self.assertEqual(response.context['servings'], 0)
+        self.assertNotContains(response, 'Can make right now')

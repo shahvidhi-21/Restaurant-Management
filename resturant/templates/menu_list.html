@@ -49,6 +49,7 @@
                     <th>Item</th>
                     <th>Category</th>
                     <th>Price</th>
+                    <th>Availability</th>
                     {% if user.is_superuser %}<th>Status</th>{% endif %}
                     <th class="text-end">Actions</th>
                 </tr>
@@ -56,14 +57,28 @@
             <tbody>
                 {% for item in page_obj %}
                 <tr {% if not item.is_active %}class="text-muted"{% endif %}>
-                    <td>
-                        <span class="fw-semibold">{{ item.name }}</span>
-                        {% if user.is_superuser and item.recipe_count == 0 %}
-                            <span class="status-badge status-low ms-2">No recipe</span>
-                        {% endif %}
-                    </td>
+                    <td class="fw-semibold">{{ item.name }}</td>
                     <td>{{ item.get_category_display }}</td>
                     <td>₹{{ item.price|floatformat:2 }}</td>
+                    <td>
+                        {% if item.recipe_count == 0 %}
+                            {% if user.is_superuser %}
+                                <span class="status-badge status-low">No recipe</span>
+                            {% else %}
+                                <span class="status-badge status-inactive">Unavailable</span>
+                            {% endif %}
+                        {% elif item.servings == 0 %}
+                            <span class="status-badge status-cancelled">Out of stock</span>
+                        {% elif item.servings <= low_servings %}
+                            <span class="status-badge status-low">{{ item.servings }} serving{{ item.servings|pluralize }}</span>
+                        {% else %}
+                            <span class="status-badge status-available">{{ item.servings }} servings</span>
+                        {% endif %}
+
+                        {% if user.is_superuser and item.recipe_count and item.limited_by %}
+                            <div class="text-muted small mt-1">Limited by {{ item.limited_by }}</div>
+                        {% endif %}
+                    </td>
                     {% if user.is_superuser %}
                     <td>
                         {% if item.is_active %}
@@ -90,7 +105,7 @@
                 </tr>
                 {% empty %}
                 <tr>
-                    <td colspan="5" class="text-center text-muted py-4">
+                    <td colspan="6" class="text-center text-muted py-4">
                         {% if q or category or status %}
                             No menu items match your filters.
                         {% else %}

@@ -21,6 +21,7 @@ from .forms import IngridentForm
 # Create your views here.
 MAX_LOGIN_ATTEMPTS = 5
 LOCK_SECONDS = 300  # 5 minutes
+LOW_SERVINGS = 5   # at or below this, availability is shown in amber
 
 
 def login_user(request):
@@ -285,7 +286,10 @@ def ingredient_delete(request, id):
 # Menu Item management views
 @login_required
 def menu_list(request):
-    items = MenuItem.objects.annotate(recipe_count=Count('recipe_lines')).order_by('name')
+    items = (MenuItem.objects
+             .annotate(recipe_count=Count('recipe_lines'))
+             .prefetch_related('recipe_lines__ingredient')
+             .order_by('name'))
 
     # Staff only ever see active items
     if not request.user.is_superuser:
@@ -308,14 +312,18 @@ def menu_list(request):
     paginator = Paginator(items, 10)
     page_obj = paginator.get_page(request.GET.get('page'))
 
+    for item in page_obj:
+        item.servings, limiting = item.availability()
+        item.limited_by = ', '.join(limiting)
+
     return render(request, 'menu_list.html', {
         'page_obj': page_obj,
         'q': q,
         'category': category,
         'status': status,
         'categories': MenuItem.CATEGORY_CHOICES,
+        'low_servings': LOW_SERVINGS,
     })
-
 
 @login_required
 def menu_add(request):
@@ -373,11 +381,13 @@ def menu_toggle_active(request, id):
 
 @login_required
 def menu_recipe(request, id):
+    menu_items = MenuItem.objects.prefetch_related('recipe_lines__ingredient')
+
     # Staff may only open recipes of active items
     if request.user.is_superuser:
-        item = get_object_or_404(MenuItem, id=id)
+        item = get_object_or_404(menu_items, id=id)
     else:
-        item = get_object_or_404(MenuItem, id=id, is_active=True)
+        item = get_object_or_404(menu_items, id=id, is_active=True)
 
     if request.method == 'POST':
         if not request.user.is_superuser:
@@ -400,14 +410,17 @@ def menu_recipe(request, id):
     else:
         form = RecipeLineForm(item)
 
-    lines = item.recipe_lines.select_related('ingredient').order_by('ingredient__name')
+    lines = sorted(item.recipe_lines.all(), key=lambda line: line.ingredient.name.lower())
+    servings, limiting = item.availability()
+
     return render(request, 'menu_recipe.html', {
         'item': item,
         'lines': lines,
         'form': form,
         'ingredients_left': form.fields['ingredient'].queryset.exists(),
+        'servings': servings,
+        'limiting': ', '.join(limiting),
     })
-
 
 @login_required
 @require_POST

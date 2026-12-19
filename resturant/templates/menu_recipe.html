@@ -17,6 +17,27 @@
     <a href="{% url 'menu_list' %}" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> Back to menu</a>
 </div>
 
+{% if lines %}
+<div class="row g-3 mb-4">
+    <div class="col-sm-6 col-lg-4">
+        <div class="card h-100"><div class="card-body d-flex align-items-center gap-3">
+            {% if servings == 0 %}
+                <span class="icon-box icon-box-warning"><i class="bi bi-exclamation-triangle"></i></span>
+            {% else %}
+                <span class="icon-box icon-box-success"><i class="bi bi-check2-circle"></i></span>
+            {% endif %}
+            <div>
+                <div class="stat-label">Can make right now</div>
+                <div class="stat-value">{{ servings }} serving{{ servings|pluralize }}</div>
+                {% if limiting %}
+                    <div class="text-muted small">Limited by {{ limiting }}</div>
+                {% endif %}
+            </div>
+        </div></div>
+    </div>
+</div>
+{% endif %}
+
 <div class="card table-card mb-4">
     <div class="card-body pb-2">
         <h5 class="mb-0">Recipe for 1 serving</h5>
@@ -39,6 +60,7 @@
                     <th>Ingredient</th>
                     <th>Per serving</th>
                     <th>In stock</th>
+                    <th>Servings from stock</th>
                     {% if user.is_superuser %}<th class="text-end">Actions</th>{% endif %}
                 </tr>
             </thead>
@@ -63,6 +85,12 @@
                         {{ line.ingredient.quantity }} {{ line.ingredient.unit }}
                         {% if line.ingredient.quantity <= line.ingredient.low_stock_threshold %}
                             <span class="status-badge status-low ms-1">Low</span>
+                        {% endif %}
+                    </td>
+                    <td>
+                        {{ line.servings_possible }}
+                        {% if line.servings_possible == servings %}
+                            <span class="status-badge status-low ms-1">Limiting</span>
                         {% endif %}
                     </td>
                     {% if user.is_superuser %}

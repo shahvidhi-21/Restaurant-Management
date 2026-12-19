@@ -38,6 +38,17 @@ class MenuItem(models.Model):
 
     def __str__(self):
         return self.name
+    
+    def availability(self):
+        """Return (servings, limiting) where limiting is a sorted list of the
+        ingredient names that run out first. No recipe means (0, [])."""
+        lines = [line for line in self.recipe_lines.all() if line.quantity_required > 0]
+        if not lines:
+            return 0, []
+        servings = min(line.servings_possible() for line in lines)
+        limiting = sorted(line.ingredient.name for line in lines
+                          if line.servings_possible() == servings)
+        return servings, limiting
 
 class Recipe(models.Model):
     menu_item = models.ForeignKey(MenuItem, on_delete=models.CASCADE, related_name='recipe_lines')
@@ -54,3 +65,9 @@ class Recipe(models.Model):
 
     def __str__(self):
         return f'{self.menu_item.name}: {self.quantity_required} {self.ingredient.unit} {self.ingredient.name}'
+    
+    def servings_possible(self):
+        """How many servings the current stock of this ingredient could cover."""
+        if self.quantity_required <= 0:
+            return 0
+        return self.ingredient.quantity // self.quantity_required
