@@ -3,17 +3,20 @@ from django.contrib.auth import login,logout,update_session_auth_hash
 from django.contrib.auth.decorators import login_required
 from django.views.decorators.http import require_POST
 from django.http import HttpResponseForbidden
+from django.db import IntegrityError, transaction
 
 from django.contrib import messages
 from django.core.cache import cache
 from django.utils.http import url_has_allowed_host_and_scheme
-from .forms import LoginForm, IngridentForm,StaffCreateForm, StaffEditForm,StaffPasswordResetForm,ChangePasswordForm,MenuItemForm
+from .forms import (LoginForm, IngridentForm, StaffCreateForm, StaffEditForm,
+                    StaffPasswordResetForm, ChangePasswordForm, MenuItemForm,
+                    RecipeLineForm, RecipeQuantityForm)
 
 from django.contrib.auth.models import User
 from django.core.paginator import Paginator
-from django.db.models import Q,F, ProtectedError
+from django.db.models import Q,F, ProtectedError,Count
 
-from .models import Ingrident,MenuItem
+from .models import Ingrident,MenuItem,Recipe
 from .forms import IngridentForm
 # Create your views here.
 MAX_LOGIN_ATTEMPTS = 5
@@ -282,7 +285,7 @@ def ingredient_delete(request, id):
 # Menu Item management views
 @login_required
 def menu_list(request):
-    items = MenuItem.objects.all().order_by('name')
+    items = MenuItem.objects.annotate(recipe_count=Count('recipe_lines')).order_by('name')
 
     # Staff only ever see active items
     if not request.user.is_superuser:
@@ -323,8 +326,8 @@ def menu_add(request):
         form = MenuItemForm(request.POST)
         if form.is_valid():
             item = form.save()
-            messages.success(request, f'Menu item "{item.name}" added successfully.')
-            return redirect('menu_list')
+            messages.success(request, f'Menu item "{item.name}" added. Now add the ingredients for one serving.')
+            return redirect('menu_recipe', id=item.id)
         messages.error(request, 'Please correct the errors below.')
     else:
         form = MenuItemForm()
@@ -367,3 +370,71 @@ def menu_toggle_active(request, id):
     else:
         messages.success(request, f'"{item.name}" is now inactive. It is hidden from staff and cannot be ordered.')
     return redirect('menu_list')
+
+@login_required
+def menu_recipe(request, id):
+    # Staff may only open recipes of active items
+    if request.user.is_superuser:
+        item = get_object_or_404(MenuItem, id=id)
+    else:
+        item = get_object_or_404(MenuItem, id=id, is_active=True)
+
+    if request.method == 'POST':
+        if not request.user.is_superuser:
+            return HttpResponseForbidden("You do not have permission to change recipes.")
+
+        form = RecipeLineForm(item, request.POST)
+        if form.is_valid():
+            line = form.save(commit=False)
+            line.menu_item = item
+            try:
+                with transaction.atomic():
+                    line.save()
+            except IntegrityError:
+                # two admins added the same ingredient at the same moment
+                messages.error(request, 'That ingredient is already in this recipe.')
+            else:
+                messages.success(request, f'{line.ingredient.name} added to the recipe.')
+            return redirect('menu_recipe', id=item.id)
+        messages.error(request, 'Please correct the errors below.')
+    else:
+        form = RecipeLineForm(item)
+
+    lines = item.recipe_lines.select_related('ingredient').order_by('ingredient__name')
+    return render(request, 'menu_recipe.html', {
+        'item': item,
+        'lines': lines,
+        'form': form,
+        'ingredients_left': form.fields['ingredient'].queryset.exists(),
+    })
+
+
+@login_required
+@require_POST
+def recipe_line_update(request, id):
+    if not request.user.is_superuser:
+        return HttpResponseForbidden("You do not have permission to change recipes.")
+
+    line = get_object_or_404(Recipe, id=id)
+    form = RecipeQuantityForm(request.POST, instance=line)
+    if form.is_valid():
+        form.save()
+        messages.success(request, f'{line.ingredient.name} quantity updated.')
+    else:
+        for error in form.errors.get('quantity_required', []):
+            messages.error(request, f'{line.ingredient.name}: {error}')
+    return redirect('menu_recipe', id=line.menu_item_id)
+
+
+@login_required
+@require_POST
+def recipe_line_delete(request, id):
+    if not request.user.is_superuser:
+        return HttpResponseForbidden("You do not have permission to change recipes.")
+
+    line = get_object_or_404(Recipe, id=id)
+    menu_item_id = line.menu_item_id
+    name = line.ingredient.name
+    line.delete()
+    messages.success(request, f'{name} removed from the recipe.')
+    return redirect('menu_recipe', id=menu_item_id)

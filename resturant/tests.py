@@ -5,7 +5,7 @@ from django.core.cache import cache
 from django.test import Client, TestCase
 from django.urls import reverse
 
-from .models import Ingrident, MenuItem
+from .models import Ingrident, MenuItem, Recipe
 
 class AuthTests(TestCase):
     def setUp(self):
@@ -491,8 +491,8 @@ class MenuItemTests(TestCase):
     def test_admin_adds_item(self):
         self.login_admin()
         response = self.client.post(reverse('menu_add'), self.data())
-        self.assertRedirects(response, reverse('menu_list'))
         item = MenuItem.objects.get(name='Cold Coffee')
+        self.assertRedirects(response, reverse('menu_recipe', args=[item.id]))
         self.assertEqual(item.price, Decimal('90.00'))
         self.assertTrue(item.is_active)
 
@@ -590,3 +590,191 @@ class MenuItemTests(TestCase):
     def test_toggle_unknown_id_gives_404(self):
         self.login_admin()
         self.assertEqual(self.client.post(reverse('menu_toggle_active', args=[9999])).status_code, 404)
+
+class RecipeTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_superuser('admin', 'a@example.com', 'pass12345')
+        self.staff = User.objects.create_user('staff', password='pass12345')
+        self.rice = Ingrident.objects.create(name='Rice', unit='g', quantity=2000, low_stock_threshold=10)
+        self.paneer = Ingrident.objects.create(name='Paneer', unit='g', quantity=1000, low_stock_threshold=10)
+        self.oil = Ingrident.objects.create(name='Oil', unit='ml', quantity=500, low_stock_threshold=10)
+        self.pr = MenuItem.objects.create(name='Paneer Rice', category='main', price=Decimal('180.00'))
+        self.ps = MenuItem.objects.create(name='Paneer Sandwich', category='snack', price=Decimal('120.00'))
+        self.old = MenuItem.objects.create(name='Old Special', category='other',
+                                           price=Decimal('90.00'), is_active=False)
+        self.url = reverse('menu_recipe', args=[self.pr.id])
+
+    def login_admin(self):
+        self.client.login(username='admin', password='pass12345')
+
+    def login_staff(self):
+        self.client.login(username='staff', password='pass12345')
+
+    def add_line(self, item, ingredient, quantity):
+        return Recipe.objects.create(menu_item=item, ingredient=ingredient, quantity_required=quantity)
+
+    # ---- viewing ----
+    def test_recipe_page_requires_login(self):
+        self.assertEqual(self.client.get(self.url).status_code, 302)
+
+    def test_staff_can_view_recipe_of_active_item_read_only(self):
+        line = self.add_line(self.pr, self.rice, 200)
+        self.login_staff()
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Rice')
+        self.assertNotContains(response, reverse('recipe_line_delete', args=[line.id]))
+        self.assertNotContains(response, reverse('recipe_line_update', args=[line.id]))
+
+    def test_staff_cannot_open_recipe_of_inactive_item(self):
+        self.login_staff()
+        self.assertEqual(self.client.get(reverse('menu_recipe', args=[self.old.id])).status_code, 404)
+
+    def test_admin_can_open_recipe_of_inactive_item(self):
+        self.login_admin()
+        self.assertEqual(self.client.get(reverse('menu_recipe', args=[self.old.id])).status_code, 200)
+
+    def test_unknown_item_gives_404(self):
+        self.login_admin()
+        self.assertEqual(self.client.get(reverse('menu_recipe', args=[9999])).status_code, 404)
+
+    # ---- adding ----
+    def test_admin_adds_recipe_line(self):
+        self.login_admin()
+        response = self.client.post(self.url, {'ingredient': self.rice.id, 'quantity_required': 200})
+        self.assertRedirects(response, self.url)
+        line = Recipe.objects.get(menu_item=self.pr, ingredient=self.rice)
+        self.assertEqual(line.quantity_required, 200)
+
+    def test_staff_cannot_add_update_or_delete_lines(self):
+        line = self.add_line(self.pr, self.rice, 200)
+        self.login_staff()
+        r1 = self.client.post(self.url, {'ingredient': self.paneer.id, 'quantity_required': 100})
+        r2 = self.client.post(reverse('recipe_line_update', args=[line.id]), {'quantity_required': 999})
+        r3 = self.client.post(reverse('recipe_line_delete', args=[line.id]))
+        self.assertEqual((r1.status_code, r2.status_code, r3.status_code), (403, 403, 403))
+        self.assertEqual(Recipe.objects.count(), 1)
+        line.refresh_from_db()
+        self.assertEqual(line.quantity_required, 200)
+
+    def test_same_ingredient_cannot_be_added_twice(self):
+        self.add_line(self.pr, self.rice, 200)
+        self.login_admin()
+        response = self.client.post(self.url, {'ingredient': self.rice.id, 'quantity_required': 50})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('ingredient', response.context['form'].errors)
+        self.assertEqual(Recipe.objects.filter(menu_item=self.pr, ingredient=self.rice).count(), 1)
+
+    def test_dropdown_excludes_ingredients_already_used(self):
+        self.add_line(self.pr, self.rice, 200)
+        self.login_admin()
+        response = self.client.get(self.url)
+        queryset = response.context['form'].fields['ingredient'].queryset
+        self.assertNotIn(self.rice, queryset)
+        self.assertIn(self.paneer, queryset)
+
+    def test_same_ingredient_allowed_in_different_items(self):
+        self.login_admin()
+        self.client.post(self.url, {'ingredient': self.paneer.id, 'quantity_required': 100})
+        self.client.post(reverse('menu_recipe', args=[self.ps.id]),
+                         {'ingredient': self.paneer.id, 'quantity_required': 80})
+        self.assertEqual(Recipe.objects.filter(ingredient=self.paneer).count(), 2)
+
+    def test_bad_quantities_rejected(self):
+        self.login_admin()
+        for bad in ['0', '-3', '1000000', 'abc', '']:
+            response = self.client.post(self.url, {'ingredient': self.rice.id, 'quantity_required': bad})
+            self.assertEqual(response.status_code, 200, msg=f'quantity {bad!r}')
+            self.assertIn('quantity_required', response.context['form'].errors, msg=f'quantity {bad!r}')
+        self.assertEqual(Recipe.objects.count(), 0)
+
+    def test_unknown_ingredient_rejected(self):
+        self.login_admin()
+        response = self.client.post(self.url, {'ingredient': 9999, 'quantity_required': 10})
+        self.assertIn('ingredient', response.context['form'].errors)
+        self.assertEqual(Recipe.objects.count(), 0)
+
+    # ---- updating and removing ----
+    def test_admin_updates_quantity(self):
+        line = self.add_line(self.pr, self.rice, 200)
+        self.login_admin()
+        self.client.post(reverse('recipe_line_update', args=[line.id]), {'quantity_required': 250})
+        line.refresh_from_db()
+        self.assertEqual(line.quantity_required, 250)
+
+    def test_invalid_update_keeps_old_quantity(self):
+        line = self.add_line(self.pr, self.rice, 200)
+        self.login_admin()
+        for bad in ['0', '-1', 'abc', '1000000']:
+            self.client.post(reverse('recipe_line_update', args=[line.id]), {'quantity_required': bad})
+        line.refresh_from_db()
+        self.assertEqual(line.quantity_required, 200)
+
+    def test_update_and_delete_need_post(self):
+        line = self.add_line(self.pr, self.rice, 200)
+        self.login_admin()
+        self.assertEqual(self.client.get(reverse('recipe_line_update', args=[line.id])).status_code, 405)
+        self.assertEqual(self.client.get(reverse('recipe_line_delete', args=[line.id])).status_code, 405)
+        self.assertEqual(Recipe.objects.count(), 1)
+
+    def test_admin_removes_line(self):
+        line = self.add_line(self.pr, self.rice, 200)
+        self.login_admin()
+        response = self.client.post(reverse('recipe_line_delete', args=[line.id]))
+        self.assertRedirects(response, self.url)
+        self.assertEqual(Recipe.objects.count(), 0)
+
+    def test_unknown_line_gives_404(self):
+        self.login_admin()
+        self.assertEqual(self.client.post(reverse('recipe_line_update', args=[9999]),
+                                          {'quantity_required': 5}).status_code, 404)
+        self.assertEqual(self.client.post(reverse('recipe_line_delete', args=[9999])).status_code, 404)
+
+    # ---- links to the rest of the system ----
+    def test_adding_menu_item_redirects_to_its_recipe_page(self):
+        self.login_admin()
+        response = self.client.post(reverse('menu_add'), {
+            'name': 'Cold Coffee', 'category': 'beverage', 'price': '90.00', 'is_active': 'on',
+        })
+        item = MenuItem.objects.get(name='Cold Coffee')
+        self.assertRedirects(response, reverse('menu_recipe', args=[item.id]))
+
+    def test_menu_list_shows_recipe_counts_and_warning(self):
+        self.add_line(self.pr, self.rice, 200)
+        self.login_admin()
+        response = self.client.get(reverse('menu_list'))
+        counts = {i.name: i.recipe_count for i in response.context['page_obj']}
+        self.assertEqual(counts['Paneer Rice'], 1)
+        self.assertEqual(counts['Paneer Sandwich'], 0)
+        self.assertContains(response, 'No recipe')
+
+    def test_ingredient_used_in_recipe_cannot_be_deleted(self):
+        self.add_line(self.pr, self.rice, 200)
+        self.login_admin()
+        response = self.client.post(reverse('ingredient_delete', args=[self.rice.id]), follow=True)
+        self.assertTrue(Ingrident.objects.filter(pk=self.rice.pk).exists())
+        self.assertContains(response, 'cannot be deleted')
+
+    def test_unit_of_ingredient_used_in_recipe_cannot_change(self):
+        self.add_line(self.pr, self.rice, 200)
+        self.login_admin()
+        data = {'name': 'Rice', 'unit': 'pcs', 'quantity': 2000, 'low_stock_threshold': 10}
+        response = self.client.post(reverse('ingredient_edit', args=[self.rice.id]), data)
+        self.assertIn('unit', response.context['form'].errors)
+        self.rice.refresh_from_db()
+        self.assertEqual(self.rice.unit, 'g')
+
+    def test_unit_of_unused_ingredient_can_change(self):
+        self.login_admin()
+        data = {'name': 'Oil', 'unit': 'g', 'quantity': 500, 'low_stock_threshold': 10}
+        self.client.post(reverse('ingredient_edit', args=[self.oil.id]), data)
+        self.oil.refresh_from_db()
+        self.assertEqual(self.oil.unit, 'g')
+
+    def test_used_ingredient_can_still_change_quantity_with_same_unit(self):
+        self.add_line(self.pr, self.rice, 200)
+        self.login_admin()
+        data = {'name': 'Rice', 'unit': 'g', 'quantity': 1800, 'low_stock_threshold': 10}
+        self.client.post(reverse('ingredient_edit', args=[self.rice.id]), data)
+        self.rice.refresh_from_db()
+        self.assertEqual(self.rice.quantity, 1800)

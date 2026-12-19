@@ -6,7 +6,7 @@
     <div>
         <h2>Menu</h2>
         <p>
-            {% if user.is_superuser %}Manage items, prices and whether they can be ordered.{% else %}Items available to order.{% endif %}
+            {% if user.is_superuser %}Manage items, prices, recipes and whether they can be ordered.{% else %}Items available to order.{% endif %}
         </p>
     </div>
     {% if user.is_superuser %}
@@ -50,13 +50,18 @@
                     <th>Category</th>
                     <th>Price</th>
                     {% if user.is_superuser %}<th>Status</th>{% endif %}
-                    {% if user.is_superuser %}<th class="text-end">Actions</th>{% endif %}
+                    <th class="text-end">Actions</th>
                 </tr>
             </thead>
             <tbody>
                 {% for item in page_obj %}
                 <tr {% if not item.is_active %}class="text-muted"{% endif %}>
-                    <td class="fw-semibold">{{ item.name }}</td>
+                    <td>
+                        <span class="fw-semibold">{{ item.name }}</span>
+                        {% if user.is_superuser and item.recipe_count == 0 %}
+                            <span class="status-badge status-low ms-2">No recipe</span>
+                        {% endif %}
+                    </td>
                     <td>{{ item.get_category_display }}</td>
                     <td>₹{{ item.price|floatformat:2 }}</td>
                     {% if user.is_superuser %}
@@ -67,7 +72,10 @@
                             <span class="status-badge status-inactive">Inactive</span>
                         {% endif %}
                     </td>
+                    {% endif %}
                     <td class="text-end text-nowrap">
+                        <a href="{% url 'menu_recipe' item.id %}" class="btn btn-sm btn-outline-secondary">Recipe</a>
+                        {% if user.is_superuser %}
                         <a href="{% url 'menu_edit' item.id %}" class="btn btn-sm btn-outline-primary">Edit</a>
                         <form method="post" action="{% url 'menu_toggle_active' item.id %}" class="d-inline"
                               onsubmit="return confirm('{% if item.is_active %}Deactivate{% else %}Activate{% endif %} {{ item.name|escapejs }}?');">
@@ -77,8 +85,8 @@
                                 {% if item.is_active %}Deactivate{% else %}Activate{% endif %}
                             </button>
                         </form>
+                        {% endif %}
                     </td>
-                    {% endif %}
                 </tr>
                 {% empty %}
                 <tr>

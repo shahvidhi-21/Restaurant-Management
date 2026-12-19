@@ -22,4 +22,7 @@ urlpatterns = [
     path('menu/add/', views.menu_add, name='menu_add'),
     path('menu/<int:id>/edit/', views.menu_edit, name='menu_edit'),
     path('menu/<int:id>/toggle/', views.menu_toggle_active, name='menu_toggle_active'),
+    path('menu/<int:id>/recipe/', views.menu_recipe, name='menu_recipe'),
+    path('recipe-lines/<int:id>/update/', views.recipe_line_update, name='recipe_line_update'),
+    path('recipe-lines/<int:id>/delete/', views.recipe_line_delete, name='recipe_line_delete'),
 ]

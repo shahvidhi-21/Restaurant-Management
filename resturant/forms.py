@@ -5,10 +5,11 @@ from django import forms
 from django.contrib.auth.forms import AuthenticationForm, UserCreationForm,SetPasswordForm, PasswordChangeForm
 from django.contrib.auth.models import User
 
-from .models import Ingrident,MenuItem
+from .models import Ingrident,MenuItem,Recipe
 
 MAX_VALUE = 1_000_000
 MAX_PRICE = Decimal('100000.00')
+MAX_RECIPE_QUANTITY = 100_000
 NAME_PATTERN = re.compile(r"[\w \-'().&]+")
 
 
@@ -94,6 +95,15 @@ class IngridentForm(BootstrapFormMixin, forms.ModelForm):
             raise forms.ValidationError(f'Low-stock limit cannot be more than {MAX_VALUE}.')
         return threshold
 
+    def clean_unit(self):
+        unit = self.cleaned_data['unit']
+        if (self.instance.pk and unit != self.instance.unit
+                and self.instance.recipe_lines.exists()):
+            raise forms.ValidationError(
+                'The unit cannot be changed because this ingredient is used in a menu recipe.'
+            )
+        return unit
+    
 
 class StaffCreateForm(BootstrapFormMixin, UserCreationForm):
     class Meta(UserCreationForm.Meta):
@@ -183,3 +193,43 @@ class MenuItemForm(BootstrapFormMixin, forms.ModelForm):
         if price > MAX_PRICE:
             raise forms.ValidationError(f'Price cannot be more than ₹{MAX_PRICE}.')
         return price
+
+class RecipeQuantityForm(BootstrapFormMixin, forms.ModelForm):
+    class Meta:
+        model = Recipe
+        fields = ['quantity_required']
+        labels = {'quantity_required': 'Quantity per serving'}
+        help_texts = {'quantity_required': "Whole number, in the ingredient's unit (g, ml or pcs)."}
+        widgets = {'quantity_required': forms.NumberInput(attrs={'min': 1})}
+
+    def clean_quantity_required(self):
+        quantity = self.cleaned_data['quantity_required']
+        if quantity < 1:
+            raise forms.ValidationError('Quantity must be at least 1.')
+        if quantity > MAX_RECIPE_QUANTITY:
+            raise forms.ValidationError(f'Quantity cannot be more than {MAX_RECIPE_QUANTITY}.')
+        return quantity
+
+
+class RecipeLineForm(RecipeQuantityForm):
+    class Meta(RecipeQuantityForm.Meta):
+        fields = ['ingredient', 'quantity_required']
+        labels = {'ingredient': 'Ingredient', 'quantity_required': 'Quantity per serving'}
+        widgets = {
+            'ingredient': forms.Select(attrs={'class': 'form-select'}),
+            'quantity_required': forms.NumberInput(attrs={'min': 1}),
+        }
+
+    def __init__(self, menu_item, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.menu_item = menu_item
+
+        field = self.fields['ingredient']
+        field.queryset = Ingrident.objects.exclude(
+            recipe_lines__menu_item=menu_item
+        ).order_by('name')
+        field.label_from_instance = lambda obj: f'{obj.name} ({obj.unit})'
+        field.empty_label = 'Select an ingredient'
+        field.error_messages['invalid_choice'] = (
+            'Choose an ingredient from the list (it may already be in this recipe).'
+        )

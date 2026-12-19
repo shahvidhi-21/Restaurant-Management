@@ -38,3 +38,19 @@ class MenuItem(models.Model):
 
     def __str__(self):
         return self.name
+
+class Recipe(models.Model):
+    menu_item = models.ForeignKey(MenuItem, on_delete=models.CASCADE, related_name='recipe_lines')
+    ingredient = models.ForeignKey(Ingrident, on_delete=models.PROTECT, related_name='recipe_lines')
+    quantity_required = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['menu_item', 'ingredient'],
+                name='unique_ingredient_per_menu_item',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.menu_item.name}: {self.quantity_required} {self.ingredient.unit} {self.ingredient.name}'

@@ -1,0 +1,107 @@
+{% extends 'base.html' %}
+{% block title %}Recipe: {{ item.name }}{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h2>{{ item.name }}</h2>
+        <p>
+            {{ item.get_category_display }} &middot; ₹{{ item.price|floatformat:2 }} &middot;
+            {% if item.is_active %}
+                <span class="status-badge status-available">Active</span>
+            {% else %}
+                <span class="status-badge status-inactive">Inactive</span>
+            {% endif %}
+        </p>
+    </div>
+    <a href="{% url 'menu_list' %}" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> Back to menu</a>
+</div>
+
+<div class="card table-card mb-4">
+    <div class="card-body pb-2">
+        <h5 class="mb-0">Recipe for 1 serving</h5>
+        <p class="text-muted small mb-2">Ingredients that are deducted from stock for each serving ordered.</p>
+    </div>
+
+    {% if not lines %}
+        <div class="px-3 pb-3">
+            <div class="alert alert-warning mb-0">
+                <i class="bi bi-exclamation-triangle"></i>
+                No ingredients yet.
+                {% if user.is_superuser %}Add at least one below. Items without a recipe cannot be ordered.{% endif %}
+            </div>
+        </div>
+    {% else %}
+    <div class="table-responsive">
+        <table class="table table-hover align-middle">
+            <thead>
+                <tr>
+                    <th>Ingredient</th>
+                    <th>Per serving</th>
+                    <th>In stock</th>
+                    {% if user.is_superuser %}<th class="text-end">Actions</th>{% endif %}
+                </tr>
+            </thead>
+            <tbody>
+                {% for line in lines %}
+                <tr>
+                    <td class="fw-semibold">{{ line.ingredient.name }}</td>
+                    <td>
+                        {% if user.is_superuser %}
+                        <form method="post" action="{% url 'recipe_line_update' line.id %}" class="d-flex align-items-center gap-2">
+                            {% csrf_token %}
+                            <input type="number" name="quantity_required" value="{{ line.quantity_required }}"
+                                   min="1" class="form-control form-control-sm" style="width: 110px;">
+                            <span class="text-muted">{{ line.ingredient.unit }}</span>
+                            <button type="submit" class="btn btn-sm btn-outline-primary">Save</button>
+                        </form>
+                        {% else %}
+                            {{ line.quantity_required }} {{ line.ingredient.unit }}
+                        {% endif %}
+                    </td>
+                    <td>
+                        {{ line.ingredient.quantity }} {{ line.ingredient.unit }}
+                        {% if line.ingredient.quantity <= line.ingredient.low_stock_threshold %}
+                            <span class="status-badge status-low ms-1">Low</span>
+                        {% endif %}
+                    </td>
+                    {% if user.is_superuser %}
+                    <td class="text-end">
+                        <form method="post" action="{% url 'recipe_line_delete' line.id %}" class="d-inline"
+                              onsubmit="return confirm('Remove {{ line.ingredient.name|escapejs }} from this recipe?');">
+                            {% csrf_token %}
+                            <button type="submit" class="btn btn-sm btn-outline-danger">Remove</button>
+                        </form>
+                    </td>
+                    {% endif %}
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+</div>
+
+{% if user.is_superuser %}
+<div class="row">
+    <div class="col-lg-7 col-xl-6">
+        <div class="card card-accent">
+            <div class="card-body p-4">
+                <h5 class="mb-3">Add ingredient</h5>
+                {% if ingredients_left %}
+                <form method="post" novalidate>
+                    {% csrf_token %}
+                    {% include '_form_fields.html' %}
+                    <button type="submit" class="btn btn-primary">Add to recipe</button>
+                </form>
+                {% else %}
+                    <p class="text-muted mb-0">
+                        Every ingredient is already in this recipe. Add new ingredients on the Ingredients page first.
+                    </p>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
+{% endblock %}
