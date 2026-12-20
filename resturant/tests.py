@@ -12,6 +12,8 @@ from django.db import IntegrityError, connection, transaction
 from django.db.models import ProtectedError
 from django.test.utils import CaptureQueriesContext
 from .views import claim_pending_order
+from .services import (OrderError, calculate_ingredient_needs, cancel_order,
+                       complete_order, confirm_order)
 
 class AuthTests(TestCase):
     def setUp(self):
@@ -1560,3 +1562,380 @@ class OrderFlowTests(TestCase):
         self.assertEqual(self.client.get(self.add_url(order)).status_code, 405)
         self.assertEqual(self.client.get(reverse('order_item_update', args=[line.id])).status_code, 405)
         self.assertEqual(self.client.get(reverse('order_item_delete', args=[line.id])).status_code, 405)
+
+class OrderLifecycleTests(TestCase):
+    START = {'Rice': 2000, 'Paneer': 1000, 'Oil': 500, 'Bread': 20}
+    USED = {'Rice': 400, 'Paneer': 440, 'Oil': 70, 'Bread': 6}
+    AFTER = {'Rice': 1600, 'Paneer': 560, 'Oil': 430, 'Bread': 14}
+
+    def setUp(self):
+        self.admin = User.objects.create_superuser('admin', 'a@example.com', 'pass12345')
+        self.staff = User.objects.create_user('staff', password='pass12345')
+        self.staff2 = User.objects.create_user('staff2', password='pass12345')
+
+        self.rice = Ingrident.objects.create(name='Rice', unit='g', quantity=2000, low_stock_threshold=10)
+        self.paneer = Ingrident.objects.create(name='Paneer', unit='g', quantity=1000, low_stock_threshold=10)
+        self.oil = Ingrident.objects.create(name='Oil', unit='ml', quantity=500, low_stock_threshold=10)
+        self.bread = Ingrident.objects.create(name='Bread', unit='pcs', quantity=20, low_stock_threshold=10)
+
+        self.pr = MenuItem.objects.create(name='Paneer Rice', category='main', price=Decimal('180.00'))
+        self.ps = MenuItem.objects.create(name='Paneer Sandwich', category='snack', price=Decimal('120.00'))
+        for item, lines in [
+            (self.pr, [(self.rice, 200), (self.paneer, 100), (self.oil, 20)]),
+            (self.ps, [(self.bread, 2), (self.paneer, 80), (self.oil, 10)]),
+        ]:
+            for ingredient, qty in lines:
+                Recipe.objects.create(menu_item=item, ingredient=ingredient, quantity_required=qty)
+
+    # ---------- helpers ----------
+    def login(self, username):
+        self.client.login(username=username, password='pass12345')
+
+    def new_order(self, user=None):
+        return Order.objects.create(created_by=user or self.staff, order_type=Order.TAKEAWAY)
+
+    def add_line(self, order, item, quantity):
+        OrderItem.objects.create(order=order, menu_item=item, quantity=quantity, unit_price=item.price)
+        order.recalculate_total()
+
+    def demo_order(self, user=None):
+        """2 Paneer Rice + 3 Paneer Sandwich = 720"""
+        order = self.new_order(user)
+        self.add_line(order, self.pr, 2)
+        self.add_line(order, self.ps, 3)
+        return order
+
+    def stock(self):
+        return {i.name: i.quantity for i in Ingrident.objects.all()}
+
+    def set_stock(self, **quantities):
+        for name, quantity in quantities.items():
+            Ingrident.objects.filter(name=name).update(quantity=quantity)
+
+    def consumed(self, order):
+        return {c.ingredient.name: c.quantity_consumed
+                for c in order.consumptions.select_related('ingredient')}
+
+    def post(self, name, order):
+        return self.client.post(reverse(name, args=[order.id]), follow=True)
+
+    # ---------- the calculation ----------
+    def test_needs_are_added_up_across_dishes(self):
+        needs, problems = calculate_ingredient_needs(self.demo_order())
+        self.assertEqual(problems, [])
+        named = {Ingrident.objects.get(pk=pk).name: qty for pk, qty in needs.items()}
+        self.assertEqual(named, self.USED)
+
+    # ---------- confirming ----------
+    def test_confirming_the_demo_order_deducts_exactly(self):
+        order = self.demo_order()
+        self.login('staff')
+        response = self.post('order_confirm', order)
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.CONFIRMED)
+        self.assertEqual(self.stock(), self.AFTER)
+        self.assertEqual(self.consumed(order), self.USED)
+        self.assertEqual(order.confirmed_by, self.staff)
+        self.assertIsNotNone(order.confirmed_at)
+        self.assertEqual(order.total_amount, Decimal('720.00'))
+        self.assertContains(response, 'confirmed')
+
+    def test_duplicate_confirmation_does_not_deduct_twice(self):
+        order = self.demo_order()
+        self.login('staff')
+        self.post('order_confirm', order)
+        response = self.post('order_confirm', order)
+        self.assertEqual(self.stock(), self.AFTER)
+        self.assertEqual(order.consumptions.count(), 4)
+        self.assertContains(response, 'already been handled')
+
+    def test_stale_copy_of_an_order_cannot_confirm_twice(self):
+        order = self.demo_order()
+        stale = Order.objects.get(pk=order.pk)            # still says "pending" in memory
+        confirm_order(order.id, self.staff)
+        with self.assertRaises(OrderError):
+            confirm_order(stale.id, self.staff)
+        self.assertEqual(self.stock(), self.AFTER)
+
+    def test_insufficient_stock_rejects_the_whole_order(self):
+        order = self.demo_order()
+        self.set_stock(Paneer=300)
+        self.login('staff')
+        response = self.post('order_confirm', order)
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.PENDING)
+        self.assertEqual(self.stock(), {'Rice': 2000, 'Paneer': 300, 'Oil': 500, 'Bread': 20})
+        self.assertEqual(order.consumptions.count(), 0)
+        self.assertContains(response, 'Not enough Paneer: 440 g needed, 300 g in stock.')
+
+    def test_no_partial_deduction_whichever_ingredient_is_short(self):
+        for name, needed in self.USED.items():
+            with self.subTest(short=name):
+                order = self.demo_order()
+                self.set_stock(**self.START)
+                self.set_stock(**{name: needed - 1})
+                expected = dict(self.START, **{name: needed - 1})
+                with self.assertRaises(OrderError):
+                    confirm_order(order.id, self.staff)
+                self.assertEqual(self.stock(), expected)
+                order.refresh_from_db()
+                self.assertEqual(order.status, Order.PENDING)
+                self.assertEqual(order.consumptions.count(), 0)
+
+    def test_several_short_ingredients_are_all_reported(self):
+        order = self.demo_order()
+        self.set_stock(Paneer=1, Bread=1)
+        with self.assertRaises(OrderError) as caught:
+            confirm_order(order.id, self.staff)
+        text = ' '.join(caught.exception.lines)
+        self.assertIn('Not enough Paneer', text)
+        self.assertIn('Not enough Bread', text)
+
+    def test_exactly_enough_stock_works_and_never_goes_negative(self):
+        order = self.demo_order()
+        self.set_stock(**self.USED)
+        confirm_order(order.id, self.staff)
+        self.assertEqual(self.stock(), {'Rice': 0, 'Paneer': 0, 'Oil': 0, 'Bread': 0})
+
+    def test_one_short_of_exactly_enough_is_rejected(self):
+        order = self.demo_order()
+        self.set_stock(Rice=399)
+        with self.assertRaises(OrderError):
+            confirm_order(order.id, self.staff)
+        self.assertEqual(self.stock()['Rice'], 399)
+
+    def test_two_orders_competing_for_the_same_stock(self):
+        first, second = self.demo_order(), self.demo_order(self.staff2)
+        self.set_stock(Paneer=600)                         # enough for one order, not two
+        confirm_order(first.id, self.staff)
+        with self.assertRaises(OrderError):
+            confirm_order(second.id, self.staff2)
+        self.assertEqual(self.stock()['Paneer'], 160)
+        self.assertEqual(self.stock()['Rice'], 1600)       # only the first order took anything
+        second.refresh_from_db()
+        self.assertEqual(second.status, Order.PENDING)
+
+    def test_empty_order_cannot_be_confirmed(self):
+        order = self.new_order()
+        with self.assertRaises(OrderError) as caught:
+            confirm_order(order.id, self.staff)
+        self.assertIn('Add at least one item', caught.exception.lines[0])
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.PENDING)
+
+    def test_inactive_menu_item_blocks_confirmation(self):
+        order = self.demo_order()
+        MenuItem.objects.filter(pk=self.pr.pk).update(is_active=False)
+        with self.assertRaises(OrderError) as caught:
+            confirm_order(order.id, self.staff)
+        self.assertIn('no longer active', ' '.join(caught.exception.lines))
+        self.assertEqual(self.stock(), self.START)
+
+    def test_item_without_recipe_blocks_confirmation(self):
+        order = self.demo_order()
+        Recipe.objects.filter(menu_item=self.pr).delete()
+        with self.assertRaises(OrderError) as caught:
+            confirm_order(order.id, self.staff)
+        self.assertIn('has no recipe', ' '.join(caught.exception.lines))
+        self.assertEqual(self.stock(), self.START)
+
+    def test_invalid_quantity_blocks_confirmation(self):
+        order = self.demo_order()
+        OrderItem.objects.filter(order=order, menu_item=self.pr).update(quantity=0)
+        with self.assertRaises(OrderError) as caught:
+            confirm_order(order.id, self.staff)
+        self.assertIn('quantity is not valid', ' '.join(caught.exception.lines))
+        self.assertEqual(self.stock(), self.START)
+
+    def test_price_and_recipe_changes_after_confirmation_do_not_alter_the_order(self):
+        order = self.demo_order()
+        confirm_order(order.id, self.staff)
+        MenuItem.objects.filter(pk=self.pr.pk).update(price=Decimal('999.00'))
+        order.refresh_from_db()
+        self.assertEqual(order.total_amount, Decimal('720.00'))
+        self.assertEqual(order.items.get(menu_item=self.pr).unit_price, Decimal('180.00'))
+
+    # ---------- cancelling ----------
+    def test_cancelling_a_confirmed_order_restores_every_quantity(self):
+        order = self.demo_order()
+        confirm_order(order.id, self.staff)
+        self.assertEqual(self.stock(), self.AFTER)
+        restored = cancel_order(order.id, self.staff)
+        self.assertTrue(restored)
+        self.assertEqual(self.stock(), self.START)
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.CANCELLED)
+        self.assertEqual(order.cancelled_by, self.staff)
+        self.assertIsNotNone(order.cancelled_at)
+
+    def test_cancelling_twice_restores_only_once(self):
+        order = self.demo_order()
+        self.login('staff')
+        self.post('order_confirm', order)
+        self.post('order_cancel', order)
+        self.assertEqual(self.stock(), self.START)
+        response = self.post('order_cancel', order)
+        self.assertEqual(self.stock(), self.START)         # not START + USED
+        self.assertContains(response, 'Only pending or confirmed orders can be cancelled')
+
+    def test_a_second_cancel_cannot_restore_even_after_stock_was_changed(self):
+        order = self.demo_order()
+        confirm_order(order.id, self.staff)
+        cancel_order(order.id, self.staff)
+        self.set_stock(Rice=5)
+        with self.assertRaises(OrderError):
+            cancel_order(order.id, self.staff)
+        self.assertEqual(self.stock()['Rice'], 5)
+
+    def test_restore_adds_back_instead_of_overwriting(self):
+        order = self.demo_order()
+        confirm_order(order.id, self.staff)
+        self.set_stock(Rice=1000)                          # admin edited stock in the meantime
+        cancel_order(order.id, self.staff)
+        self.assertEqual(self.stock()['Rice'], 1400)       # 1000 + the 400 this order took
+
+    def test_restore_uses_what_the_order_consumed_not_the_current_recipe(self):
+        order = self.demo_order()
+        confirm_order(order.id, self.staff)
+        Recipe.objects.filter(menu_item=self.pr, ingredient=self.rice).update(quantity_required=999)
+        cancel_order(order.id, self.staff)
+        self.assertEqual(self.stock(), self.START)
+
+    def test_cancelling_a_pending_order_leaves_stock_alone(self):
+        order = self.demo_order()
+        restored = cancel_order(order.id, self.staff)
+        self.assertFalse(restored)
+        self.assertEqual(self.stock(), self.START)
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.CANCELLED)
+        self.assertEqual(order.consumptions.count(), 0)
+
+    def test_completed_orders_cannot_be_cancelled(self):
+        order = self.demo_order()
+        confirm_order(order.id, self.staff)
+        complete_order(order.id)
+        with self.assertRaises(OrderError):
+            cancel_order(order.id, self.staff)
+        self.assertEqual(self.stock(), self.AFTER)
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.COMPLETED)
+
+    def test_cancelled_orders_cannot_be_confirmed_or_completed(self):
+        order = self.demo_order()
+        cancel_order(order.id, self.staff)
+        with self.assertRaises(OrderError):
+            confirm_order(order.id, self.staff)
+        with self.assertRaises(OrderError):
+            complete_order(order.id)
+        self.assertEqual(self.stock(), self.START)
+
+    # ---------- completing ----------
+    def test_completing_a_confirmed_order(self):
+        order = self.demo_order()
+        confirm_order(order.id, self.staff)
+        complete_order(order.id)
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.COMPLETED)
+        self.assertIsNotNone(order.completed_at)
+        self.assertEqual(self.stock(), self.AFTER)
+
+    def test_pending_or_already_completed_orders_cannot_be_completed(self):
+        order = self.demo_order()
+        with self.assertRaises(OrderError):
+            complete_order(order.id)
+        confirm_order(order.id, self.staff)
+        complete_order(order.id)
+        with self.assertRaises(OrderError):
+            complete_order(order.id)
+
+    # ---------- who is allowed ----------
+    def test_other_staff_cannot_confirm_complete_or_cancel(self):
+        order = self.demo_order()
+        self.login('staff2')
+        for name in ['order_confirm', 'order_complete', 'order_cancel']:
+            response = self.client.post(reverse(name, args=[order.id]))
+            self.assertEqual(response.status_code, 404, msg=name)
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.PENDING)
+        self.assertEqual(self.stock(), self.START)
+
+    def test_admin_can_manage_any_order(self):
+        order = self.demo_order(self.staff)
+        self.login('admin')
+        self.post('order_confirm', order)
+        self.assertEqual(self.stock(), self.AFTER)
+        self.post('order_complete', order)
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.COMPLETED)
+        self.assertEqual(order.confirmed_by, self.admin)
+
+    def test_state_changes_need_post_and_login(self):
+        order = self.demo_order()
+        for name in ['order_confirm', 'order_complete', 'order_cancel']:
+            url = reverse(name, args=[order.id])
+            self.assertEqual(self.client.post(url).status_code, 302, msg=name)    # not logged in
+        self.login('staff')
+        for name in ['order_confirm', 'order_complete', 'order_cancel']:
+            self.assertEqual(self.client.get(reverse(name, args=[order.id])).status_code, 405, msg=name)
+        self.assertEqual(self.stock(), self.START)
+
+    # ---------- what the page shows ----------
+    def test_buttons_follow_the_status(self):
+        confirm_url = lambda o: reverse('order_confirm', args=[o.id])
+        complete_url = lambda o: reverse('order_complete', args=[o.id])
+        cancel_url = lambda o: reverse('order_cancel', args=[o.id])
+        self.login('staff')
+
+        order = self.demo_order()
+        page = self.client.get(reverse('order_detail', args=[order.id]))
+        self.assertContains(page, confirm_url(order))
+        self.assertContains(page, cancel_url(order))
+        self.assertNotContains(page, complete_url(order))
+
+        confirm_order(order.id, self.staff)
+        page = self.client.get(reverse('order_detail', args=[order.id]))
+        self.assertNotContains(page, confirm_url(order))
+        self.assertContains(page, complete_url(order))
+        self.assertContains(page, cancel_url(order))
+
+        complete_order(order.id)
+        page = self.client.get(reverse('order_detail', args=[order.id]))
+        for url in (confirm_url(order), complete_url(order), cancel_url(order)):
+            self.assertNotContains(page, url)
+
+    def test_page_shows_ingredients_used_then_returned(self):
+        order = self.demo_order()
+        confirm_order(order.id, self.staff)
+        self.login('staff')
+        page = self.client.get(reverse('order_detail', args=[order.id]))
+        self.assertContains(page, 'Ingredients used')
+        self.assertContains(page, '440 g')
+
+        cancel_order(order.id, self.staff)
+        page = self.client.get(reverse('order_detail', args=[order.id]))
+        self.assertContains(page, 'Ingredients returned to stock')
+
+    # ---------- the required demonstration, step by step ----------
+    def test_required_demonstration_scenario(self):
+        self.login('staff')
+        self.client.post(reverse('order_create'), {'order_type': 'takeaway', 'customer_name': 'Rohit'})
+        order = Order.objects.get()
+        self.client.post(reverse('order_add_item', args=[order.id]), {'menu_item': self.pr.id, 'quantity': 2})
+        self.client.post(reverse('order_add_item', args=[order.id]), {'menu_item': self.ps.id, 'quantity': 3})
+        order.refresh_from_db()
+        self.assertEqual(order.total_amount, Decimal('720.00'))        # 2x180 + 3x120
+        self.assertEqual(self.stock(), self.START)                      # pending: nothing deducted
+
+        self.post('order_confirm', order)
+        self.assertEqual(self.stock(), self.AFTER)                      # 1600 / 560 / 430 / 14
+
+        self.post('order_confirm', order)                               # duplicate confirmation
+        self.assertEqual(self.stock(), self.AFTER)
+
+        self.post('order_cancel', order)
+        self.assertEqual(self.stock(), self.START)                      # 2000 / 1000 / 500 / 20
+
+        self.post('order_cancel', order)                                # cancel the same order again
+        self.assertEqual(self.stock(), self.START)                      # not restored a second time
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.CANCELLED)

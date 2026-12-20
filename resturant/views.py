@@ -16,6 +16,7 @@ from .forms import (LoginForm, IngridentForm, StaffCreateForm, StaffEditForm,
 from django.contrib.auth.models import User
 from django.core.paginator import Paginator
 from django.db.models import Q,F, ProtectedError,Count
+from .services import OrderError, confirm_order, complete_order, cancel_order
 
 from .models import Ingrident,MenuItem,Recipe,Order,OrderItem
 from .forms import IngridentForm
@@ -507,12 +508,14 @@ def claim_pending_order(order_id):
 
 def render_order_detail(request, order, item_form=None):
     items = list(order.items.select_related('menu_item').order_by('menu_item__name'))
+    consumptions = list(order.consumptions.select_related('ingredient').order_by('ingredient__name'))
     can_edit = order.is_pending
     if can_edit and item_form is None:
         item_form = OrderItemForm()
     return render(request, 'order_detail.html', {
         'order': order,
         'items': items,
+        'consumptions': consumptions,
         'can_edit': can_edit,
         'item_form': item_form,
         'has_orderable_items': can_edit and item_form.fields['menu_item'].queryset.exists(),
@@ -644,4 +647,48 @@ def order_item_delete(request, id):
         order.recalculate_total()
 
     messages.success(request, f'{name} removed from the order.')
+    return redirect('order_detail', id=order.id)
+
+@login_required
+@require_POST
+def order_confirm(request, id):
+    order = get_order_for_user(request, id)          # staff: own orders only
+    try:
+        confirm_order(order.id, request.user)
+    except OrderError as error:
+        for line in error.lines:
+            messages.error(request, line)
+    else:
+        messages.success(request, f'Order #{order.id} confirmed. The ingredients have been deducted from stock.')
+    return redirect('order_detail', id=order.id)
+
+
+@login_required
+@require_POST
+def order_complete(request, id):
+    order = get_order_for_user(request, id)
+    try:
+        complete_order(order.id)
+    except OrderError as error:
+        for line in error.lines:
+            messages.error(request, line)
+    else:
+        messages.success(request, f'Order #{order.id} marked as completed.')
+    return redirect('order_detail', id=order.id)
+
+
+@login_required
+@require_POST
+def order_cancel(request, id):
+    order = get_order_for_user(request, id)
+    try:
+        restored = cancel_order(order.id, request.user)
+    except OrderError as error:
+        for line in error.lines:
+            messages.error(request, line)
+    else:
+        if restored:
+            messages.success(request, f'Order #{order.id} cancelled. The ingredients have been returned to stock.')
+        else:
+            messages.success(request, f'Order #{order.id} cancelled.')
     return redirect('order_detail', id=order.id)

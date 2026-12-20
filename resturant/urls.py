@@ -33,4 +33,7 @@ urlpatterns = [
     path('orders/<int:id>/items/add/', views.order_add_item, name='order_add_item'),
     path('order-items/<int:id>/update/', views.order_item_update, name='order_item_update'),
     path('order-items/<int:id>/delete/', views.order_item_delete, name='order_item_delete'),
+    path('orders/<int:id>/confirm/', views.order_confirm, name='order_confirm'),
+    path('orders/<int:id>/complete/', views.order_complete, name='order_complete'),
+    path('orders/<int:id>/cancel/', views.order_cancel, name='order_cancel'),
 ]

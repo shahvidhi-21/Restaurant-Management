@@ -88,6 +88,36 @@
             {% endif %}
         </div>
 
+        {% if consumptions %}
+        <div class="card table-card mb-3">
+            <div class="card-body pb-2">
+                <h5 class="mb-0">
+                    {% if order.is_cancelled %}Ingredients returned to stock{% else %}Ingredients used{% endif %}
+                </h5>
+                <p class="text-muted small mb-2">
+                    {% if order.is_cancelled %}
+                        These quantities were added back to stock when the order was cancelled.
+                    {% else %}
+                        Taken from stock when the order was confirmed.
+                    {% endif %}
+                </p>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-hover align-middle">
+                    <thead><tr><th>Ingredient</th><th>Quantity</th></tr></thead>
+                    <tbody>
+                        {% for used in consumptions %}
+                        <tr>
+                            <td class="fw-semibold">{{ used.ingredient.name }}</td>
+                            <td>{{ used.quantity_consumed }} {{ used.ingredient.unit }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        {% endif %}
+
         {% if can_edit %}
         <div class="card card-accent">
             <div class="card-body p-4">
@@ -109,7 +139,7 @@
     </div>
 
     <div class="col-lg-4">
-        <div class="card card-accent">
+        <div class="card card-accent mb-3">
             <div class="card-body">
                 <div class="stat-label">Order total</div>
                 <div class="stat-value mb-3">₹{{ order.total_amount|floatformat:2 }}</div>
@@ -126,10 +156,61 @@
                 </div>
 
                 {% if can_edit %}
-                    <a href="{% url 'order_edit' order.id %}" class="btn btn-outline-primary btn-sm w-100 mt-3">Edit details</a>
-                    <p class="text-muted small mt-3 mb-0">
-                        Stock is only used when the order is confirmed, so a pending order does not change any ingredient quantities.
-                    </p>
+                    <a href="{% url 'order_edit' order.id %}" class="btn btn-outline-primary btn-sm w-100 mt-2">Edit details</a>
+                {% endif %}
+            </div>
+        </div>
+
+        {% if order.is_pending or order.is_confirmed %}
+        <div class="card mb-3">
+            <div class="card-body">
+                <h6 class="mb-3">Actions</h6>
+
+                {% if order.is_pending %}
+                <form method="post" action="{% url 'order_confirm' order.id %}"
+                      onsubmit="return confirm('Confirm order #{{ order.id }}? The ingredients will be deducted from stock.');">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-primary w-100 mb-2" {% if not items %}disabled{% endif %}>
+                        Confirm order
+                    </button>
+                </form>
+                <form method="post" action="{% url 'order_cancel' order.id %}"
+                      onsubmit="return confirm('Cancel order #{{ order.id }}?');">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-outline-danger w-100">Cancel order</button>
+                </form>
+                <p class="text-muted small mt-3 mb-0">
+                    Stock is only used when the order is confirmed, so a pending order does not change any ingredient quantities.
+                </p>
+                {% else %}
+                <form method="post" action="{% url 'order_complete' order.id %}"
+                      onsubmit="return confirm('Mark order #{{ order.id }} as completed?');">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-primary w-100 mb-2">Mark as completed</button>
+                </form>
+                <form method="post" action="{% url 'order_cancel' order.id %}"
+                      onsubmit="return confirm('Cancel order #{{ order.id }}? The ingredients will be returned to stock.');">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-outline-danger w-100">Cancel order</button>
+                </form>
+                <p class="text-muted small mt-3 mb-0">Cancelling returns the ingredients to stock.</p>
+                {% endif %}
+            </div>
+        </div>
+        {% endif %}
+
+        <div class="card">
+            <div class="card-body">
+                <h6 class="mb-3">History</h6>
+                <div class="small mb-2"><span class="text-muted">Placed</span><br>{{ order.created_at|date:"d M Y, H:i" }} by {{ order.created_by.username }}</div>
+                {% if order.confirmed_at %}
+                <div class="small mb-2"><span class="text-muted">Confirmed</span><br>{{ order.confirmed_at|date:"d M Y, H:i" }}{% if order.confirmed_by %} by {{ order.confirmed_by.username }}{% endif %}</div>
+                {% endif %}
+                {% if order.completed_at %}
+                <div class="small mb-2"><span class="text-muted">Completed</span><br>{{ order.completed_at|date:"d M Y, H:i" }}</div>
+                {% endif %}
+                {% if order.cancelled_at %}
+                <div class="small mb-0"><span class="text-muted">Cancelled</span><br>{{ order.cancelled_at|date:"d M Y, H:i" }}{% if order.cancelled_by %} by {{ order.cancelled_by.username }}{% endif %}</div>
                 {% endif %}
             </div>
         </div>
