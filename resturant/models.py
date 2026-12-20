@@ -1,6 +1,7 @@
 from django.db import models
 from decimal import Decimal
 from django.core.validators import MinValueValidator
+from django.conf import settings
 
 # Create your models here.
 class Ingrident(models.Model):
@@ -71,3 +72,123 @@ class Recipe(models.Model):
         if self.quantity_required <= 0:
             return 0
         return self.ingredient.quantity // self.quantity_required
+
+class Order(models.Model):
+    PENDING = 'pending'
+    CONFIRMED = 'confirmed'
+    COMPLETED = 'completed'
+    CANCELLED = 'cancelled'
+    STATUS_CHOICES = [
+        (PENDING, 'Pending'),
+        (CONFIRMED, 'Confirmed'),
+        (COMPLETED, 'Completed'),
+        (CANCELLED, 'Cancelled'),
+    ]
+
+    DINE_IN = 'dine_in'
+    TAKEAWAY = 'takeaway'
+    TYPE_CHOICES = [
+        (DINE_IN, 'Dine-in'),
+        (TAKEAWAY, 'Takeaway'),
+    ]
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='orders'
+    )
+    order_type = models.CharField(max_length=10, choices=TYPE_CHOICES, default=DINE_IN)
+    table_number = models.PositiveIntegerField(
+        null=True, blank=True, validators=[MinValueValidator(1)]
+    )
+    customer_name = models.CharField(max_length=100, blank=True)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=PENDING, db_index=True)
+    total_amount = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+        null=True, blank=True, related_name='orders_confirmed',
+    )
+    cancelled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+        null=True, blank=True, related_name='orders_cancelled',
+    )
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(order_type='dine_in', table_number__isnull=False)
+                    | models.Q(order_type='takeaway', table_number__isnull=True)
+                ),
+                name='table_number_matches_order_type',
+            ),
+        ]
+
+    def __str__(self):
+        return f'Order #{self.pk}'
+
+    @property
+    def is_pending(self):
+        return self.status == self.PENDING
+
+    @property
+    def is_confirmed(self):
+        return self.status == self.CONFIRMED
+
+    @property
+    def is_completed(self):
+        return self.status == self.COMPLETED
+
+    @property
+    def is_cancelled(self):
+        return self.status == self.CANCELLED
+
+    def recalculate_total(self):
+        """The total is always calculated on the server from the order lines."""
+        total = sum((item.quantity * item.unit_price for item in self.items.all()),
+                    Decimal('0.00'))
+        self.total_amount = total
+        self.save(update_fields=['total_amount'])
+        return total
+
+
+class OrderItem(models.Model):
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name='items')
+    menu_item = models.ForeignKey(MenuItem, on_delete=models.PROTECT, related_name='order_items')
+    quantity = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    # price copied from the menu when the line is added, so later price changes
+    # never alter an existing order
+    unit_price = models.DecimalField(max_digits=8, decimal_places=2)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['order', 'menu_item'],
+                                    name='unique_menu_item_per_order'),
+        ]
+
+    def __str__(self):
+        return f'{self.quantity} x {self.menu_item.name}'
+
+    @property
+    def line_total(self):
+        return self.quantity * self.unit_price
+
+
+class OrderConsumption(models.Model):
+    """What a confirmed order took from stock. Used to restore it exactly on cancel."""
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name='consumptions')
+    ingredient = models.ForeignKey(Ingrident, on_delete=models.PROTECT, related_name='order_consumptions')
+    quantity_consumed = models.PositiveIntegerField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['order', 'ingredient'],
+                                    name='unique_ingredient_per_order'),
+        ]
+
+    def __str__(self):
+        return f'{self.order}: {self.quantity_consumed} {self.ingredient.unit} {self.ingredient.name}'

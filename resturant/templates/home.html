@@ -35,33 +35,49 @@
             </div>
         </div>
     </div>
-        <div class="col-md-6 col-xl-4">
+    <div class="col-md-6 col-xl-4">
         <div class="card quick-card h-100">
             <div class="card-body">
                 <span class="icon-box mb-3"><i class="bi bi-journal-text"></i></span>
                 <h5 class="mb-1">Menu</h5>
                 <p class="text-muted mb-3">
                     {% if user.is_superuser %}
-                        Manage menu items, prices and availability.
+                    Manage menu items, prices and availability.
                     {% else %}
-                        Browse the items you can sell today.
+                    Browse the items you can sell today.
                     {% endif %}
                 </p>
                 <a href="{% url 'menu_list' %}" class="btn btn-primary btn-sm">Open</a>
             </div>
         </div>
     </div>
-    {% if user.is_superuser %}
-        <div class="col-md-6 col-xl-4">
-            <div class="card quick-card h-100">
-                <div class="card-body">
-                    <span class="icon-box icon-box-gold mb-3"><i class="bi bi-people"></i></span>
-                    <h5 class="mb-1">Users</h5>
-                    <p class="text-muted mb-3">Create staff accounts, reset passwords and manage access.</p>
-                    <a href="{% url 'user_list' %}" class="btn btn-primary btn-sm">Open</a>
-                </div>
+    <div class="col-md-6 col-xl-4">
+        <div class="card quick-card h-100">
+            <div class="card-body">
+                <span class="icon-box mb-3"><i class="bi bi-receipt"></i></span>
+                <h5 class="mb-1">Orders</h5>
+                <p class="text-muted mb-3">
+                    {% if user.is_superuser %}
+                    View and manage every order.
+                    {% else %}
+                    View and manage your own orders.
+                    {% endif %}
+                </p>
+                <a href="{% url 'order_list' %}" class="btn btn-primary btn-sm">Open</a>
             </div>
         </div>
-        {% endif %}
+    </div>
+    {% if user.is_superuser %}
+    <div class="col-md-6 col-xl-4">
+        <div class="card quick-card h-100">
+            <div class="card-body">
+                <span class="icon-box icon-box-gold mb-3"><i class="bi bi-people"></i></span>
+                <h5 class="mb-1">Users</h5>
+                <p class="text-muted mb-3">Create staff accounts, reset passwords and manage access.</p>
+                <a href="{% url 'user_list' %}" class="btn btn-primary btn-sm">Open</a>
+            </div>
+        </div>
+    </div>
+    {% endif %}
 </div>
 {% endblock %}

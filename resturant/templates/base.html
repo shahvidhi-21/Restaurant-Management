@@ -36,6 +36,8 @@
                 href="{% url 'ingredient_list' %}"><i class="bi bi-basket"></i> Ingredients</a>
             <a class="sidebar-link {% if 'menu' in request.resolver_match.url_name %}active{% endif %}"
                 href="{% url 'menu_list' %}"><i class="bi bi-journal-text"></i> Menu</a>
+            <a class="sidebar-link {% if 'order' in request.resolver_match.url_name %}active{% endif %}"
+                href="{% url 'order_list' %}"><i class="bi bi-receipt"></i> Orders</a>
             {% if user.is_superuser %}
             <div class="sidebar-label">Administration</div>
             <a class="sidebar-link {% if 'user' in request.resolver_match.url_name %}active{% endif %}"

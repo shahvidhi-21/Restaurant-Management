@@ -1,0 +1,110 @@
+{% extends 'base.html' %}
+{% block title %}Orders{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h2>{% if user.is_superuser %}Orders{% else %}My orders{% endif %}</h2>
+        <p>
+            {% if user.is_superuser %}Every order placed in the restaurant.{% else %}Orders you have created.{% endif %}
+        </p>
+    </div>
+</div>
+
+<form method="get" class="row g-2 mb-3">
+    <div class="col-md-4">
+        <input type="text" name="q" value="{{ q }}" class="form-control"
+               placeholder="{% if user.is_superuser %}Order #, customer or staff username{% else %}Order # or customer name{% endif %}">
+    </div>
+    <div class="col-md-3">
+        <select name="status" class="form-select">
+            <option value="">All statuses</option>
+            {% for value, label in statuses %}
+                <option value="{{ value }}" {% if status == value %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="col-md-2">
+        <select name="type" class="form-select">
+            <option value="">All types</option>
+            {% for value, label in types %}
+                <option value="{{ value }}" {% if order_type == value %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="col-md-3">
+        <button type="submit" class="btn btn-outline-primary">Filter</button>
+        <a href="{% url 'order_list' %}" class="btn btn-outline-secondary">Reset</a>
+    </div>
+</form>
+
+<div class="card table-card">
+    <div class="table-responsive">
+        <table class="table table-hover align-middle">
+            <thead>
+                <tr>
+                    <th>Order</th>
+                    <th>Placed</th>
+                    <th>Customer</th>
+                    <th>Type</th>
+                    <th>Total</th>
+                    <th>Status</th>
+                    {% if user.is_superuser %}<th>Created by</th>{% endif %}
+                </tr>
+            </thead>
+            <tbody>
+                {% for order in page_obj %}
+                <tr>
+                    <td class="fw-semibold">#{{ order.id }}</td>
+                    <td class="text-muted">{{ order.created_at|date:"d M Y, H:i" }}</td>
+                    <td>{{ order.customer_name|default:"-" }}</td>
+                    <td>
+                        {{ order.get_order_type_display }}
+                        {% if order.table_number %}<span class="text-muted">&middot; Table {{ order.table_number }}</span>{% endif %}
+                    </td>
+                    <td>₹{{ order.total_amount|floatformat:2 }}</td>
+                    <td><span class="status-badge status-{{ order.status }}">{{ order.get_status_display }}</span></td>
+                    {% if user.is_superuser %}<td>{{ order.created_by.username }}</td>{% endif %}
+                </tr>
+                {% empty %}
+                <tr>
+                    <td colspan="7" class="text-center text-muted py-4">
+                        {% if q or status or order_type %}
+                            No orders match your filters.
+                        {% else %}
+                            No orders yet.
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+{% if page_obj.paginator.count %}
+<p class="text-muted small mt-2 mb-0">
+    {{ page_obj.paginator.count }} order{{ page_obj.paginator.count|pluralize }}
+</p>
+{% endif %}
+
+{% if page_obj.has_other_pages %}
+<nav class="mt-3">
+    <ul class="pagination justify-content-center">
+        {% if page_obj.has_previous %}
+            <li class="page-item">
+                <a class="page-link" href="?page={{ page_obj.previous_page_number }}&q={{ q|urlencode }}&status={{ status }}&type={{ order_type }}">Previous</a>
+            </li>
+        {% endif %}
+        <li class="page-item disabled">
+            <span class="page-link">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+        </li>
+        {% if page_obj.has_next %}
+            <li class="page-item">
+                <a class="page-link" href="?page={{ page_obj.next_page_number }}&q={{ q|urlencode }}&status={{ status }}&type={{ order_type }}">Next</a>
+            </li>
+        {% endif %}
+    </ul>
+</nav>
+{% endif %}
+{% endblock %}

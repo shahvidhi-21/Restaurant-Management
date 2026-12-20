@@ -16,7 +16,7 @@ from django.contrib.auth.models import User
 from django.core.paginator import Paginator
 from django.db.models import Q,F, ProtectedError,Count
 
-from .models import Ingrident,MenuItem,Recipe
+from .models import Ingrident,MenuItem,Recipe,Order
 from .forms import IngridentForm
 # Create your views here.
 MAX_LOGIN_ATTEMPTS = 5
@@ -278,7 +278,7 @@ def ingredient_delete(request, id):
             ingredient.delete()
             messages.success(request, f'Ingredient "{name}" deleted.')
         except ProtectedError:
-            messages.error(request, f'"{name}" is used in a recipe and cannot be deleted.')
+             messages.error(request, f'"{name}" is used in a recipe or an order and cannot be deleted.')
         return redirect('ingredient_list')
 
     return render(request, 'ingredient_delete.html', {'ingredient': ingredient})
@@ -451,3 +451,40 @@ def recipe_line_delete(request, id):
     line.delete()
     messages.success(request, f'{name} removed from the recipe.')
     return redirect('menu_recipe', id=menu_item_id)
+
+# Order management views
+@login_required
+def order_list(request):
+    orders = Order.objects.select_related('created_by').order_by('-created_at', '-id')
+
+    # Staff only ever see their own orders
+    if not request.user.is_superuser:
+        orders = orders.filter(created_by=request.user)
+
+    status = request.GET.get('status', '')
+    order_type = request.GET.get('type', '')
+    q = request.GET.get('q', '').strip()
+
+    if status in dict(Order.STATUS_CHOICES):
+        orders = orders.filter(status=status)
+    if order_type in dict(Order.TYPE_CHOICES):
+        orders = orders.filter(order_type=order_type)
+    if q:
+        query = Q(customer_name__icontains=q)
+        if q.isdigit() and len(q) <= 9:
+            query |= Q(id=int(q))
+        if request.user.is_superuser:
+            query |= Q(created_by__username__icontains=q)
+        orders = orders.filter(query)
+
+    paginator = Paginator(orders, 10)
+    page_obj = paginator.get_page(request.GET.get('page'))
+
+    return render(request, 'order_list.html', {
+        'page_obj': page_obj,
+        'q': q,
+        'status': status,
+        'order_type': order_type,
+        'statuses': Order.STATUS_CHOICES,
+        'types': Order.TYPE_CHOICES,
+    })

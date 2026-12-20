@@ -6,7 +6,11 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
-from .models import Ingrident, MenuItem, Recipe
+from .models import Ingrident, MenuItem, Recipe, Order, OrderItem, OrderConsumption
+
+from django.db import IntegrityError, connection, transaction
+from django.db.models import ProtectedError
+from django.test.utils import CaptureQueriesContext
 
 class AuthTests(TestCase):
     def setUp(self):
@@ -919,3 +923,246 @@ class AvailabilityTests(TestCase):
         response = self.client.get(reverse('menu_recipe', args=[self.bare.id]))
         self.assertEqual(response.context['servings'], 0)
         self.assertNotContains(response, 'Can make right now')
+
+class OrderModelTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_superuser('admin', 'a@example.com', 'pass12345')
+        self.staff = User.objects.create_user('staff', password='pass12345')
+        self.rice = Ingrident.objects.create(name='Rice', unit='g', quantity=2000, low_stock_threshold=10)
+        self.pr = MenuItem.objects.create(name='Paneer Rice', category='main', price=Decimal('180.00'))
+        self.ps = MenuItem.objects.create(name='Paneer Sandwich', category='snack', price=Decimal('120.00'))
+
+    def make_order(self, **kwargs):
+        defaults = {'created_by': self.staff, 'order_type': Order.TAKEAWAY}
+        defaults.update(kwargs)
+        return Order.objects.create(**defaults)
+
+    # ---- defaults and helpers ----
+    def test_new_order_defaults(self):
+        order = self.make_order()
+        self.assertEqual(order.status, Order.PENDING)
+        self.assertEqual(order.total_amount, Decimal('0.00'))
+        self.assertIsNotNone(order.created_at)
+        self.assertIsNone(order.confirmed_at)
+        self.assertEqual(str(order), f'Order #{order.pk}')
+
+    def test_status_helpers(self):
+        order = self.make_order()
+        self.assertTrue(order.is_pending)
+        order.status = Order.CONFIRMED
+        self.assertTrue(order.is_confirmed)
+        order.status = Order.COMPLETED
+        self.assertTrue(order.is_completed)
+        order.status = Order.CANCELLED
+        self.assertTrue(order.is_cancelled)
+
+    # ---- table number rule, enforced by the database ----
+    def test_dine_in_without_table_is_rejected(self):
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                self.make_order(order_type=Order.DINE_IN)
+
+    def test_takeaway_with_table_is_rejected(self):
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                self.make_order(order_type=Order.TAKEAWAY, table_number=3)
+
+    def test_valid_dine_in_and_takeaway_are_saved(self):
+        self.make_order(order_type=Order.DINE_IN, table_number=5)
+        self.make_order(order_type=Order.TAKEAWAY)
+        self.assertEqual(Order.objects.count(), 2)
+
+    # ---- items and totals ----
+    def test_line_total(self):
+        order = self.make_order()
+        item = OrderItem.objects.create(order=order, menu_item=self.pr, quantity=2,
+                                        unit_price=Decimal('180.00'))
+        self.assertEqual(item.line_total, Decimal('360.00'))
+
+    def test_total_for_the_demo_scenario_is_720(self):
+        order = self.make_order()
+        OrderItem.objects.create(order=order, menu_item=self.pr, quantity=2, unit_price=Decimal('180.00'))
+        OrderItem.objects.create(order=order, menu_item=self.ps, quantity=3, unit_price=Decimal('120.00'))
+        self.assertEqual(order.recalculate_total(), Decimal('720.00'))
+        order.refresh_from_db()
+        self.assertEqual(order.total_amount, Decimal('720.00'))
+
+    def test_empty_order_total_is_zero(self):
+        order = self.make_order()
+        self.assertEqual(order.recalculate_total(), Decimal('0.00'))
+
+    def test_same_menu_item_twice_in_one_order_is_rejected(self):
+        order = self.make_order()
+        OrderItem.objects.create(order=order, menu_item=self.pr, quantity=1, unit_price=Decimal('180.00'))
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                OrderItem.objects.create(order=order, menu_item=self.pr, quantity=1,
+                                         unit_price=Decimal('180.00'))
+
+    def test_price_is_a_snapshot_of_the_menu_price(self):
+        order = self.make_order()
+        item = OrderItem.objects.create(order=order, menu_item=self.pr, quantity=2,
+                                        unit_price=self.pr.price)
+        MenuItem.objects.filter(pk=self.pr.pk).update(price=Decimal('200.00'))
+        item.refresh_from_db()
+        self.assertEqual(item.unit_price, Decimal('180.00'))
+        self.assertEqual(order.recalculate_total(), Decimal('360.00'))
+
+    def test_one_consumption_row_per_ingredient_per_order(self):
+        order = self.make_order()
+        OrderConsumption.objects.create(order=order, ingredient=self.rice, quantity_consumed=400)
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                OrderConsumption.objects.create(order=order, ingredient=self.rice, quantity_consumed=100)
+
+    # ---- history is protected ----
+    def test_menu_item_used_in_an_order_cannot_be_deleted(self):
+        order = self.make_order()
+        OrderItem.objects.create(order=order, menu_item=self.pr, quantity=1, unit_price=Decimal('180.00'))
+        with self.assertRaises(ProtectedError):
+            self.pr.delete()
+
+    def test_user_with_orders_cannot_be_deleted(self):
+        self.make_order()
+        with self.assertRaises(ProtectedError):
+            self.staff.delete()
+
+    def test_ingredient_consumed_by_an_order_cannot_be_deleted(self):
+        order = self.make_order()
+        OrderConsumption.objects.create(order=order, ingredient=self.rice, quantity_consumed=400)
+        with self.assertRaises(ProtectedError):
+            self.rice.delete()
+
+    def test_ingredient_delete_page_explains_why(self):
+        order = self.make_order()
+        OrderConsumption.objects.create(order=order, ingredient=self.rice, quantity_consumed=400)
+        self.client.login(username='admin', password='pass12345')
+        response = self.client.post(reverse('ingredient_delete', args=[self.rice.id]), follow=True)
+        self.assertTrue(Ingrident.objects.filter(pk=self.rice.pk).exists())
+        self.assertContains(response, 'cannot be deleted')
+
+    def test_deleting_an_order_removes_its_lines(self):
+        order = self.make_order()
+        OrderItem.objects.create(order=order, menu_item=self.pr, quantity=1, unit_price=Decimal('180.00'))
+        OrderConsumption.objects.create(order=order, ingredient=self.rice, quantity_consumed=200)
+        order.delete()
+        self.assertEqual(OrderItem.objects.count(), 0)
+        self.assertEqual(OrderConsumption.objects.count(), 0)
+
+
+class OrderListTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_superuser('admin', 'a@example.com', 'pass12345')
+        self.staff = User.objects.create_user('staff', password='pass12345')
+        self.staff2 = User.objects.create_user('staff2', password='pass12345')
+
+        self.o1 = Order.objects.create(created_by=self.staff, order_type=Order.TAKEAWAY, customer_name='Asha')
+        self.o2 = Order.objects.create(created_by=self.staff, order_type=Order.DINE_IN,
+                                       table_number=4, customer_name='Ravi')
+        self.o3 = Order.objects.create(created_by=self.staff2, order_type=Order.TAKEAWAY, customer_name='Meera')
+        self.o4 = Order.objects.create(created_by=self.admin, order_type=Order.DINE_IN,
+                                       table_number=2, customer_name='Guest')
+        Order.objects.filter(pk=self.o2.pk).update(status=Order.CONFIRMED)
+        Order.objects.filter(pk=self.o3.pk).update(status=Order.COMPLETED)
+        Order.objects.filter(pk=self.o4.pk).update(status=Order.CANCELLED)
+
+    def login(self, username):
+        self.client.login(username=username, password='pass12345')
+
+    def ids(self, **params):
+        response = self.client.get(reverse('order_list'), params)
+        self.assertEqual(response.status_code, 200)
+        return [o.id for o in response.context['page_obj']]
+
+    def test_list_requires_login(self):
+        self.assertEqual(self.client.get(reverse('order_list')).status_code, 302)
+
+    def test_staff_sees_only_own_orders_newest_first(self):
+        self.login('staff')
+        self.assertEqual(self.ids(), [self.o2.id, self.o1.id])
+
+    def test_admin_sees_all_orders_newest_first(self):
+        self.login('admin')
+        self.assertEqual(self.ids(), [self.o4.id, self.o3.id, self.o2.id, self.o1.id])
+
+    def test_status_filter(self):
+        self.login('admin')
+        self.assertEqual(self.ids(status='confirmed'), [self.o2.id])
+        self.assertEqual(self.ids(status='pending'), [self.o1.id])
+
+    def test_type_filter(self):
+        self.login('admin')
+        self.assertEqual(self.ids(type='takeaway'), [self.o3.id, self.o1.id])
+        self.assertEqual(self.ids(type='dine_in'), [self.o4.id, self.o2.id])
+
+    def test_unknown_filter_values_are_ignored(self):
+        self.login('admin')
+        self.assertEqual(len(self.ids(status='nonsense', type='nonsense')), 4)
+
+    def test_search_by_customer_name(self):
+        self.login('admin')
+        self.assertEqual(self.ids(q='ravi'), [self.o2.id])
+
+    def test_search_by_order_number(self):
+        self.login('admin')
+        self.assertEqual(self.ids(q=str(self.o3.id)), [self.o3.id])
+
+    def test_admin_can_search_by_staff_username(self):
+        self.login('admin')
+        self.assertEqual(self.ids(q='staff2'), [self.o3.id])
+
+    def test_staff_cannot_find_other_peoples_orders(self):
+        self.login('staff')
+        self.assertEqual(self.ids(q='meera'), [])
+        self.assertEqual(self.ids(q=str(self.o3.id)), [])
+
+    def test_staff_search_does_not_match_usernames(self):
+        self.login('staff')
+        self.assertEqual(self.ids(q='staff'), [])
+
+    def test_huge_number_in_search_does_not_crash(self):
+        self.login('admin')
+        self.assertEqual(self.ids(q='9' * 200), [])
+
+    def test_pagination_ten_per_page(self):
+        for n in range(12):
+            Order.objects.create(created_by=self.staff, order_type=Order.TAKEAWAY)
+        self.login('staff')
+        self.assertEqual(len(self.ids()), 10)
+        self.assertEqual(len(self.ids(page=2)), 4)
+
+    def test_created_by_column_is_admin_only(self):
+        self.login('staff')
+        self.assertNotContains(self.client.get(reverse('order_list')), 'Created by')
+        self.client.logout()
+        self.login('admin')
+        self.assertContains(self.client.get(reverse('order_list')), 'Created by')
+
+    def test_empty_states(self):
+        User.objects.create_user('newbie', password='pass12345')
+        self.login('newbie')
+        self.assertContains(self.client.get(reverse('order_list')), 'No orders yet')
+        self.assertContains(self.client.get(reverse('order_list'), {'q': 'zzz'}), 'No orders match your filters')
+
+    def test_total_and_status_are_shown(self):
+        Order.objects.filter(pk=self.o1.pk).update(total_amount=Decimal('720.00'))
+        self.login('staff')
+        response = self.client.get(reverse('order_list'))
+        self.assertContains(response, '₹720.00')
+        self.assertContains(response, 'status-pending')
+        self.assertContains(response, 'status-confirmed')
+
+    def test_orders_link_is_in_the_sidebar(self):
+        self.login('staff')
+        self.assertContains(self.client.get(reverse('home')), reverse('order_list'))
+
+    def test_query_count_does_not_grow_with_orders(self):
+        self.login('admin')
+        self.client.get(reverse('order_list'))                       # warm up
+        with CaptureQueriesContext(connection) as small:
+            self.client.get(reverse('order_list'))
+        for n in range(4):
+            Order.objects.create(created_by=self.staff2, order_type=Order.TAKEAWAY)
+        with CaptureQueriesContext(connection) as large:
+            self.client.get(reverse('order_list'))
+        self.assertEqual(len(small), len(large))
