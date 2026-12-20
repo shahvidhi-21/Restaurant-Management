@@ -2235,3 +2235,26 @@ class DashboardTests(TestCase):
         with CaptureQueriesContext(connection) as large:
             self.client.get(reverse('home'))
         self.assertEqual(len(small), len(large))
+
+class StockMovementTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user('staff', password='pass12345')
+        self.rice = Ingrident.objects.create(name='Rice', unit='g', quantity=1000)
+        item = MenuItem.objects.create(name='Rice Bowl', category='main', price=Decimal('100'))
+        Recipe.objects.create(menu_item=item, ingredient=self.rice, quantity_required=200)
+        self.order = Order.objects.create(created_by=self.user, order_type=Order.TAKEAWAY)
+        OrderItem.objects.create(order=self.order, menu_item=item, quantity=2, unit_price=item.price)
+        self.order.recalculate_total()
+
+    def test_confirm_and_cancel_are_logged(self):
+        confirm_order(self.order.id, self.user)
+        cancel_order(self.order.id, self.user)
+        rows = list(StockMovement.objects.filter(ingredient=self.rice)
+                    .order_by('id').values_list('change', 'balance_after', 'reason'))
+        self.assertEqual(rows, [(-400, 600, 'confirm'), (400, 1000, 'cancel')])
+
+    def test_failed_confirm_logs_nothing(self):
+        Ingrident.objects.filter(pk=self.rice.pk).update(quantity=100)
+        with self.assertRaises(OrderError):
+            confirm_order(self.order.id, self.user)
+        self.assertEqual(StockMovement.objects.count(), 0)

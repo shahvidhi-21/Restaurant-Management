@@ -314,3 +314,13 @@ class OrderItemForm(BootstrapFormMixin, forms.Form):
 
 class OrderItemQuantityForm(forms.Form):
     quantity = forms.IntegerField(min_value=1, max_value=MAX_ORDER_QUANTITY)
+
+class ReplenishForm(forms.Form):
+    quantity = forms.IntegerField(
+        min_value=1, max_value=1_000_000, label='Quantity to add',
+        widget=forms.NumberInput(attrs={'class': 'form-control'}),
+    )
+    note = forms.CharField(
+        max_length=200, required=False,
+        widget=forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'e.g. Supplier delivery'}),
+    )

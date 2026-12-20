@@ -194,3 +194,34 @@ class OrderConsumption(models.Model):
         return f'{self.order}: {self.quantity_consumed} {self.ingredient.unit} {self.ingredient.name}'
 
 # Stock Movement History
+class StockMovement(models.Model):
+    """One row for every change to an ingredient's stock."""
+    OPENING = 'opening'
+    REPLENISH = 'replenish'
+    CONFIRM = 'confirm'
+    CANCEL = 'cancel'
+    ADJUST = 'adjust'
+    REASON_CHOICES = [
+        (OPENING, 'Opening stock'),
+        (REPLENISH, 'Replenishment'),
+        (CONFIRM, 'Order confirmed'),
+        (CANCEL, 'Order cancelled'),
+        (ADJUST, 'Admin adjustment'),
+    ]
+
+    ingredient = models.ForeignKey(Ingrident, on_delete=models.PROTECT, related_name='movements')
+    change = models.IntegerField()                       # + added, - removed
+    balance_after = models.PositiveIntegerField()
+    reason = models.CharField(max_length=10, choices=REASON_CHOICES)
+    order = models.ForeignKey(Order, on_delete=models.SET_NULL, null=True, blank=True,
+                              related_name='stock_movements')
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+                                   null=True, blank=True, related_name='stock_movements')
+    note = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+
+    def __str__(self):
+        return f'{self.ingredient.name}: {self.change:+d} ({self.get_reason_display()})'

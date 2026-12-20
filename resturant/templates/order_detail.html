@@ -163,6 +163,12 @@
                         <i class="bi bi-printer"></i> Receipt
                     </a>
                 {% endif %}
+                {% if user.is_superuser and order.confirmed_at %}
+                    <a href="{% url 'stock_movement_list' %}?order={{ order.id }}"
+                       class="btn btn-outline-secondary btn-sm w-100 mt-2">
+                        <i class="bi bi-clock-history"></i> Stock movements
+                    </a>
+                {% endif %}
             </div>
         </div>
 

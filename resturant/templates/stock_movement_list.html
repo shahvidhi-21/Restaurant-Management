@@ -1,0 +1,70 @@
+{% extends 'base.html' %}
+{% block title %}Stock history{% endblock %}
+{% block content %}
+<h1 class="h4 mb-3">Stock movement history</h1>
+
+<form method="get" class="row g-2 mb-3">
+  <div class="col-md-3">
+    <select name="ingredient" class="form-select">
+      <option value="">All ingredients</option>
+      {% for i in ingredients %}
+      <option value="{{ i.id }}" {% if i.id|stringformat:"s" == ingredient_id %}selected{% endif %}>{{ i.name }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="col-md-3">
+    <select name="reason" class="form-select">
+      <option value="">All reasons</option>
+      {% for value, label in reasons %}
+      <option value="{{ value }}" {% if value == reason %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="col-md-2">
+    <input type="text" name="order" value="{{ order_id }}" class="form-control" placeholder="Order #">
+  </div>
+  <div class="col-md-4">
+    <button class="btn btn-primary" type="submit">Filter</button>
+    <a class="btn btn-outline-secondary" href="{% url 'stock_movement_list' %}">Clear</a>
+  </div>
+</form>
+
+<div class="table-responsive">
+  <table class="table table-hover align-middle">
+    <thead>
+      <tr><th>When</th><th>Ingredient</th><th>Change</th><th>Balance</th><th>Reason</th><th>Order</th><th>By</th><th>Note</th></tr>
+    </thead>
+    <tbody>
+      {% for m in page_obj %}
+      <tr>
+        <td>{{ m.created_at|date:"d M Y, H:i" }}</td>
+        <td>{{ m.ingredient.name }}</td>
+        <td class="{% if m.change < 0 %}text-danger{% else %}text-success{% endif %}">
+          {{ m.change|stringformat:"+d" }} {{ m.ingredient.unit }}</td>
+        <td>{{ m.balance_after }} {{ m.ingredient.unit }}</td>
+        <td>{{ m.get_reason_display }}</td>
+        <td>{% if m.order_id %}<a href="{% url 'order_detail' m.order_id %}">#{{ m.order_id }}</a>{% else %}-{% endif %}</td>
+        <td>{{ m.created_by.username|default:"-" }}</td>
+        <td>{{ m.note }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="8" class="text-center text-muted py-4">No stock movements found.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% if page_obj.paginator.num_pages > 1 %}
+<nav>
+  <ul class="pagination">
+    {% if page_obj.has_previous %}
+    <li class="page-item"><a class="page-link" href="?page={{ page_obj.previous_page_number }}{% if query %}&{{ query }}{% endif %}">Previous</a></li>
+    {% endif %}
+    <li class="page-item disabled"><span class="page-link">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span></li>
+    {% if page_obj.has_next %}
+    <li class="page-item"><a class="page-link" href="?page={{ page_obj.next_page_number }}{% if query %}&{{ query }}{% endif %}">Next</a></li>
+    {% endif %}
+  </ul>
+</nav>
+{% endif %}
+{% endblock %}

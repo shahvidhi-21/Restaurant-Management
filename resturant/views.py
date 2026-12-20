@@ -11,18 +11,18 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from .forms import (LoginForm, IngridentForm, StaffCreateForm, StaffEditForm,
                     StaffPasswordResetForm, ChangePasswordForm, MenuItemForm,
                     RecipeLineForm, RecipeQuantityForm, OrderForm, OrderItemForm,
-                    OrderItemQuantityForm, MAX_ORDER_QUANTITY)
+                    OrderItemQuantityForm, MAX_ORDER_QUANTITY,ReplenishForm)
 
 from django.contrib.auth.models import User
 from django.core.paginator import Paginator
 from django.db.models import Q,F, ProtectedError,Count,Sum
-from .services import OrderError, confirm_order, complete_order, cancel_order
+from .services import OrderError, confirm_order, complete_order, cancel_order,record_movement, replenish_stock
 from datetime import date
 from urllib.parse import urlencode
 from decimal import Decimal
 from django.utils import timezone
 
-from .models import Ingrident,MenuItem,Recipe,Order,OrderItem
+from .models import Ingrident,MenuItem,Recipe,Order,OrderItem,StockMovement
 from .forms import IngridentForm
 # Create your views here.
 MAX_LOGIN_ATTEMPTS = 5
@@ -286,7 +286,11 @@ def ingredient_add(request):
     if request.method == 'POST':
         form = IngridentForm(request.POST)
         if form.is_valid():
-            ingredient = form.save()
+            with transaction.atomic():
+                ingredient = form.save()
+                if ingredient.quantity:
+                    record_movement(ingredient.id, ingredient.quantity, StockMovement.OPENING,
+                                    request.user, note='Opening stock')
             messages.success(request, f'Ingredient "{ingredient.name}" added successfully.')
             return redirect('ingredient_list')
         messages.error(request, 'Please correct the errors below.')
@@ -302,11 +306,17 @@ def ingredient_edit(request, id):
         return HttpResponseForbidden("You do not have permission to edit ingredients.")
 
     ingredient = get_object_or_404(Ingrident, id=id)
+    old_quantity = ingredient.quantity      # read before the form changes the instance
 
     if request.method == 'POST':
         form = IngridentForm(request.POST, instance=ingredient)
         if form.is_valid():
-            form.save()
+            with transaction.atomic():
+                ingredient = form.save()
+                delta = ingredient.quantity - old_quantity
+                if delta:
+                    record_movement(ingredient.id, delta, StockMovement.ADJUST,
+                                    request.user, note='Edited by admin')
             messages.success(request, f'Ingredient "{ingredient.name}" updated successfully.')
             return redirect('ingredient_list')
         messages.error(request, 'Please correct the errors below.')
@@ -314,7 +324,6 @@ def ingredient_edit(request, id):
         form = IngridentForm(instance=ingredient)
 
     return render(request, 'ingredient_form.html', {'form': form, 'ingredient': ingredient})
-
 @login_required
 def ingredient_delete(request, id):
     if not request.user.is_superuser:
@@ -798,3 +807,69 @@ def order_receipt(request, id):
 
     items = list(order.items.select_related('menu_item').order_by('menu_item__name'))
     return render(request, 'order_receipt.html', {'order': order, 'items': items})
+
+# Stock management views
+@login_required
+def ingredient_replenish(request, id):
+    if not request.user.is_superuser:
+        return HttpResponseForbidden("You do not have permission to replenish stock.")
+
+    ingredient = get_object_or_404(Ingrident, id=id)
+
+    if request.method == 'POST':
+        form = ReplenishForm(request.POST)
+        if form.is_valid():
+            amount = form.cleaned_data['quantity']
+            replenish_stock(ingredient.id, amount, request.user, form.cleaned_data['note'])
+            ingredient.refresh_from_db()
+            messages.success(
+                request,
+                f'Added {amount} {ingredient.unit} of {ingredient.name}. '
+                f'New stock: {ingredient.quantity} {ingredient.unit}.'
+            )
+            return redirect('ingredient_list')
+        messages.error(request, 'Please correct the errors below.')
+    else:
+        form = ReplenishForm()
+
+    return render(request, 'ingredient_replenish.html', {'form': form, 'ingredient': ingredient})
+
+
+@login_required
+def stock_movement_list(request):
+    if not request.user.is_superuser:
+        return HttpResponseForbidden("Access Denied")
+
+    movements = StockMovement.objects.select_related('ingredient', 'order', 'created_by')
+
+    ingredient_id = request.GET.get('ingredient', '')
+    reason = request.GET.get('reason', '')
+    order_id = request.GET.get('order', '').strip()
+
+    if ingredient_id.isdigit():
+        movements = movements.filter(ingredient_id=int(ingredient_id))
+    else:
+        ingredient_id = ''
+    if reason in dict(StockMovement.REASON_CHOICES):
+        movements = movements.filter(reason=reason)
+    else:
+        reason = ''
+    if order_id.isdigit() and len(order_id) <= 9:
+        movements = movements.filter(order_id=int(order_id))
+    else:
+        order_id = ''
+
+    keep = {k: v for k, v in
+            {'ingredient': ingredient_id, 'reason': reason, 'order': order_id}.items() if v}
+
+    page_obj = Paginator(movements, 20).get_page(request.GET.get('page'))
+
+    return render(request, 'stock_movement_list.html', {
+        'page_obj': page_obj,
+        'ingredients': Ingrident.objects.order_by('name'),
+        'reasons': StockMovement.REASON_CHOICES,
+        'ingredient_id': ingredient_id,
+        'reason': reason,
+        'order_id': order_id,
+        'query': urlencode(keep),
+    })

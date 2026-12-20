@@ -37,4 +37,7 @@ urlpatterns = [
     path('orders/<int:id>/complete/', views.order_complete, name='order_complete'),
     path('orders/<int:id>/cancel/', views.order_cancel, name='order_cancel'),
     path('orders/<int:id>/receipt/', views.order_receipt, name='order_receipt'),
+
+    path('ingredients/<int:id>/replenish/', views.ingredient_replenish, name='ingredient_replenish'),
+    path('stock-movements/', views.stock_movement_list, name='stock_movement_list'),
 ]

@@ -42,6 +42,8 @@
             <div class="sidebar-label">Administration</div>
             <a class="sidebar-link {% if 'user' in request.resolver_match.url_name %}active{% endif %}"
                 href="{% url 'user_list' %}"><i class="bi bi-people"></i> Users</a>
+            <a class="sidebar-link {% if request.resolver_match.url_name == 'stock_movement_list' %}active{% endif %}"
+                href="{% url 'stock_movement_list' %}"><i class="bi bi-clock-history"></i> Stock history</a>
             {% endif %}
             <div class="sidebar-label">Account</div>
             <a class="sidebar-link {% if request.resolver_match.url_name == 'change_password' %}active{% endif %}"

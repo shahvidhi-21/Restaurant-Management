@@ -3,7 +3,7 @@ from django.db.models import F
 from django.utils import timezone
 
 from .forms import MAX_ORDER_QUANTITY
-from .models import Ingrident, Order, OrderConsumption
+from .models import Ingrident, Order, OrderConsumption,StockMovement
 
 
 class OrderError(Exception):
@@ -89,6 +89,7 @@ def confirm_order(order_id, user):
                 ).update(quantity=F('quantity') - needed)
                 if not taken:
                     raise StockShortage()
+                record_movement(ingredient_id, -needed, StockMovement.CONFIRM, user, order_id)
 
             # 3. Keep a receipt of what this order consumed (used if it is cancelled).
             OrderConsumption.objects.bulk_create([
@@ -124,7 +125,8 @@ def cancel_order(order_id, user):
                 Ingrident.objects.filter(pk=used.ingredient_id).update(
                     quantity=F('quantity') + used.quantity_consumed
                 )
-            return True
+                record_movement(used.ingredient_id, used.quantity_consumed,
+                                StockMovement.CANCEL, user, order_id)
 
         was_pending = Order.objects.filter(pk=order_id, status=Order.PENDING).update(
             status=Order.CANCELLED, cancelled_at=now, cancelled_by_id=user.pk,
@@ -133,3 +135,22 @@ def cancel_order(order_id, user):
             return False
 
     raise OrderError('Only pending or confirmed orders can be cancelled.')
+
+def record_movement(ingredient_id, change, reason, user=None, order_id=None, note=''):
+    """Log a stock change. Call it inside transaction.atomic(), right after the
+    stock update, so the balance it reads is the one that update produced and
+    the log rolls back together with the stock."""
+    balance = Ingrident.objects.values_list('quantity', flat=True).get(pk=ingredient_id)
+    StockMovement.objects.create(
+        ingredient_id=ingredient_id, change=change, balance_after=balance,
+        reason=reason, created_by_id=user.pk if user else None,
+        order_id=order_id, note=note,
+    )
+
+
+def replenish_stock(ingredient_id, amount, user, note=''):
+    """Add stock (amount must be a positive whole number) and log it."""
+    with transaction.atomic():
+        Ingrident.objects.filter(pk=ingredient_id).update(quantity=F('quantity') + amount)
+        record_movement(ingredient_id, amount, StockMovement.REPLENISH, user, note=note)
+
