@@ -180,6 +180,4 @@ The test suite in `resturant/tests.py` covers authentication, user management, i
 - **Integer Stock Units:** Ingredient and recipe quantities are whole integers (`PositiveIntegerField`) in `g`, `ml`, or `pcs`.
 - **Order Constraints:** Supports `Dine-in` (table numbers `1`–`500`) and `Takeaway` only (no delivery workflow or online payment integration). Max quantity per order line item is `50`.
 - **In-Memory Lockout Cache:** Login throttling uses Django's default `LocMemCache`.
-- **Django Admin:** Models are not registered in `resturant/admin.py`; management is handled through the custom UI.
 - **Currency & Timezone:** Configured for Indian Rupees (`₹`) and `Asia/Kolkata` timezone (`ResturantManagement/settings.py`).
-- **Internal Naming:** The app package (`resturant`) and ingredient model (`Ingrident`) keep their original names to preserve existing migrations.
