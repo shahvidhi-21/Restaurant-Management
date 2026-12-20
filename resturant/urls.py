@@ -40,4 +40,8 @@ urlpatterns = [
 
     path('ingredients/<int:id>/replenish/', views.ingredient_replenish, name='ingredient_replenish'),
     path('stock-movements/', views.stock_movement_list, name='stock_movement_list'),
+
+    path('reports/sales/', views.sales_report, name='sales_report'),
+    path('reports/sales/csv/', views.sales_report_csv, name='sales_report_csv'),
+    path('orders/export/', views.order_export_csv, name='order_export_csv'),
 ]

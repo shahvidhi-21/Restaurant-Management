@@ -2,7 +2,7 @@ from django.shortcuts import render,redirect,get_object_or_404
 from django.contrib.auth import login,logout,update_session_auth_hash
 from django.contrib.auth.decorators import login_required
 from django.views.decorators.http import require_POST
-from django.http import HttpResponseForbidden
+from django.http import HttpResponseForbidden,HttpResponse
 from django.db import IntegrityError, transaction
 
 from django.contrib import messages
@@ -21,7 +21,12 @@ from datetime import date
 from urllib.parse import urlencode
 from decimal import Decimal
 from django.utils import timezone
-
+from .reports import (GROUPS, MAX_RANGE_DAYS, PERIODS, add_bar_percentages, csv_safe,
+                      daily_sales, default_range, period_range, previous_period,
+                      resolve_group, revenue_between, sales_series, status_breakdown,
+                      top_items)
+import csv
+from datetime import date, timedelta
 from .models import Ingrident,MenuItem,Recipe,Order,OrderItem,StockMovement
 from .forms import IngridentForm
 # Create your views here.
@@ -92,15 +97,21 @@ def home(request):
         )
         stats['revenue'] = stats['revenue'] or Decimal('0.00')
 
-        breakdown = []
-        for key, label in Order.STATUS_CHOICES:
-            count = stats[key]
-            percent = round(count * 100 / stats['total'], 1) if stats['total'] else 0
-            breakdown.append({'key': key, 'label': label, 'count': count, 'pct': percent})
+        # last-7-days sales preview for the dashboard report card
+        week_start, week_end = default_range()
+        week_daily = add_bar_percentages(daily_sales(week_start, week_end))
+        best = top_items(week_start, week_end).first()
 
         context.update({
             'stats': stats,
-            'breakdown': breakdown,
+            'week_report': {
+                'start': week_start,
+                'end': week_end,
+                'daily': week_daily,
+                'revenue': sum((d['revenue'] for d in week_daily), Decimal('0.00')),
+                'orders': sum(d['orders'] for d in week_daily),
+                'best_item': best['menu_item__name'] if best else None,
+            },
             'recent_orders': list(Order.objects.select_related('created_by')[:5]),
         })
     else:
@@ -519,9 +530,9 @@ def parse_date(text):
     except ValueError:
         return None
     
-@login_required
-def order_list(request):
-    # Everything this person is allowed to see. Staff: only their own orders.
+def apply_order_filters(request):
+    """Shared by the order list and the CSV export.
+    Returns (scope, orders, filters)."""
     scope = Order.objects.all()
     if not request.user.is_superuser:
         scope = scope.filter(created_by=request.user)
@@ -537,7 +548,7 @@ def order_list(request):
     if order_type not in dict(Order.TYPE_CHOICES):
         order_type = ''
     if start and end and start > end:
-        start, end = end, start                       # forgive a reversed range
+        start, end = end, start
 
     orders = scope.select_related('created_by').order_by('-created_at', '-id')
     if status:
@@ -555,6 +566,16 @@ def order_list(request):
         if request.user.is_superuser:
             query |= Q(created_by__username__icontains=q)
         orders = orders.filter(query)
+
+    return scope, orders, {'status': status, 'order_type': order_type,
+                           'q': q, 'start': start, 'end': end}
+
+
+@login_required
+def order_list(request):
+    scope, orders, f = apply_order_filters(request)
+    status, order_type, q = f['status'], f['order_type'], f['q']
+    start, end = f['start'], f['end']
 
     # Status tabs: counts come from the whole scope, links keep the other filters
     counts = {row['status']: row['n']
@@ -873,3 +894,167 @@ def stock_movement_list(request):
         'order_id': order_id,
         'query': urlencode(keep),
     })
+
+
+def csv_response(filename):
+    response = HttpResponse(content_type='text/csv; charset=utf-8')
+    response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    response.write('\ufeff')          # lets Excel read UTF-8 (the rupee sign etc.)
+    return response
+
+
+def parse_report_range(request):
+    """Works out (period, start, end, clamped) from the report form."""
+    today = timezone.localdate()
+    period = request.GET.get('period', '')
+    if not period and not request.GET.get('date_from') and not request.GET.get('date_to'):
+        period = 'last_7'                      # first visit
+
+    preset = period_range(period, today)
+    if preset:
+        start, end = preset
+    else:
+        period = 'custom'
+        default_start, default_end = default_range()
+        start = parse_date(request.GET.get('date_from', '')) or default_start
+        end = parse_date(request.GET.get('date_to', '')) or default_end
+
+    if start > end:
+        start, end = end, start
+    clamped = (end - start).days >= MAX_RANGE_DAYS
+    if clamped:
+        start = end - timedelta(days=MAX_RANGE_DAYS - 1)
+    return period, start, end, clamped
+
+
+@login_required
+def sales_report(request):
+    if not request.user.is_superuser:
+        return HttpResponseForbidden("Access Denied")
+
+    period, start, end, clamped = parse_report_range(request)
+    if clamped:
+        messages.warning(request, 'Reports cover at most about 10 years. The range was shortened.')
+
+    requested_group = request.GET.get('group', 'auto')
+    if requested_group not in dict(GROUPS):
+        requested_group = 'auto'
+    group = resolve_group(requested_group, start, end)
+    if requested_group == 'day' and group != 'day':
+        messages.info(request, 'A daily view is limited to one year, so this report is shown by month.')
+
+    series = add_bar_percentages(sales_series(start, end, group))
+    revenue = sum((row['revenue'] for row in series), Decimal('0.00'))
+    completed = sum(row['orders'] for row in series)
+    average = (revenue / completed).quantize(Decimal('0.01')) if completed else Decimal('0.00')
+
+    # orders placed in the period, by status
+    statuses = status_breakdown(start, end)
+    by_status = {s['key']: s['count'] for s in statuses}
+
+    # items
+    all_items = list(top_items(start, end))
+    total_servings = sum(item['servings'] for item in all_items)
+    pie_items = all_items[:8]
+    pie_labels = [item['menu_item__name'] for item in pie_items]
+    pie_values = [float(item['revenue']) for item in pie_items]
+    others = sum((item['revenue'] for item in all_items[8:]), Decimal('0.00'))
+    if others:
+        pie_labels.append('Other items')
+        pie_values.append(float(others))
+
+    # comparison with the previous period of the same length
+    change = change_abs = prev_revenue = None
+    change_up = True
+    previous = previous_period(start, end)
+    if previous:
+        prev_revenue = revenue_between(*previous)
+        if prev_revenue:
+            change = ((revenue - prev_revenue) * 100 / prev_revenue).quantize(Decimal('0.1'))
+            change_abs = abs(change)
+            change_up = change >= 0
+
+    chart_data = {
+        'bar': {
+            'labels': [row['label'] for row in series],
+            'revenue': [float(row['revenue']) for row in series],
+            'orders': [row['orders'] for row in series],
+        },
+        'pie': {'labels': pie_labels, 'values': pie_values, 'servings': total_servings},
+    }
+
+    return render(request, 'sales_report.html', {
+        'periods': PERIODS,
+        'groups': GROUPS,
+        'period': period,
+        'group': requested_group,
+        'group_name': group,
+        'start': start.isoformat(),
+        'end': end.isoformat(),
+        'span_days': (end - start).days + 1,
+        'series': series,
+        'revenue': revenue,
+        'completed': completed,
+        'average': average,
+        'placed': sum(s['count'] for s in statuses),
+        'n_completed': by_status.get('completed', 0),
+        'n_cancelled': by_status.get('cancelled', 0),
+        'n_active': by_status.get('pending', 0) + by_status.get('confirmed', 0),
+        'items': all_items[:6],
+        'has_data': completed > 0,
+        'change': change,
+        'change_abs': change_abs,
+        'change_up': change_up,
+        'prev_revenue': prev_revenue,
+        'chart_data': chart_data,
+        'range_query': urlencode({'date_from': start.isoformat(),
+                                  'date_to': end.isoformat(), 'group': group}),
+    })
+
+@login_required
+def sales_report_csv(request):
+    if not request.user.is_superuser:
+        return HttpResponseForbidden("Access Denied")
+
+    period, start, end, _ = parse_report_range(request)
+    requested_group = request.GET.get('group', 'auto')
+    if requested_group not in dict(GROUPS):
+        requested_group = 'auto'
+    group = resolve_group(requested_group, start, end)
+
+    if request.GET.get('section') == 'items':
+        response = csv_response(f'top-items_{start}_{end}.csv')
+        writer = csv.writer(response)
+        writer.writerow(['Item', 'Servings sold', 'Revenue (INR)'])
+        for row in top_items(start, end):
+            writer.writerow([csv_safe(row['menu_item__name']), row['servings'], row['revenue']])
+    else:
+        response = csv_response(f'sales-by-{group}_{start}_{end}.csv')
+        writer = csv.writer(response)
+        writer.writerow([group.capitalize(), 'Completed orders', 'Revenue (INR)'])
+        for row in sales_series(start, end, group):
+            writer.writerow([row['key'], row['orders'], row['revenue']])
+    return response
+
+@login_required
+def order_export_csv(request):
+    if not request.user.is_superuser:
+        return HttpResponseForbidden("Access Denied")
+
+    _, orders, _ = apply_order_filters(request)
+
+    def stamp(value):
+        return timezone.localtime(value).strftime('%Y-%m-%d %H:%M') if value else ''
+
+    response = csv_response(f'orders_{timezone.localdate().isoformat()}.csv')
+    writer = csv.writer(response)
+    writer.writerow(['Order ID', 'Placed', 'Type', 'Table', 'Customer', 'Status',
+                     'Total (INR)', 'Created by', 'Confirmed', 'Completed', 'Cancelled'])
+    for o in orders.iterator():
+        writer.writerow([
+            o.id, stamp(o.created_at), o.get_order_type_display(), o.table_number or '',
+            csv_safe(o.customer_name), o.get_status_display(), o.total_amount,
+            csv_safe(o.created_by.username),
+            stamp(o.confirmed_at), stamp(o.completed_at), stamp(o.cancelled_at),
+        ])
+    return response

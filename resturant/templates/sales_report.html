@@ -1,0 +1,338 @@
+{% extends 'base.html' %}
+{% block title %}Sales report{% endblock %}
+
+{% block extra_head %}
+<style>
+    .report-page { --rp-green: #2a7f62; --rp-amber: #f2a541; --rp-soft: #eaf4ef; }
+    .report-page .progress-bar { background-color: var(--rp-green); width: 0; }
+    .report-page .rp-change { font-size: 0.75rem; font-weight: 600; padding: 0.15rem 0.55rem; border-radius: 999px; }
+    .report-page .rp-up { background: #dff3e8; color: #1b6b4a; }
+    .report-page .rp-down { background: #fde4e1; color: #b3261e; }
+    .report-page .rp-tile { display: block; position: relative; height: 100%; padding: 1.1rem 1.2rem;
+        border-radius: 14px; background: var(--rp-soft); color: inherit; text-decoration: none; }
+    .report-page a.rp-tile:hover { box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08); }
+    .report-page .rp-arrow { position: absolute; top: 1rem; right: 1.1rem; }
+    .report-page .rp-rank { flex: none; width: 36px; height: 36px; border-radius: 50%; background: var(--rp-soft);
+        color: var(--rp-green); font-weight: 700; display: flex; align-items: center; justify-content: center; }
+    .report-page .rp-big { font-size: 2rem; font-weight: 700; line-height: 1.1; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="report-page">
+
+    <div class="page-header">
+        <div>
+            <h2>Sales report</h2>
+            <p>Revenue counts completed orders only, on the day they were completed.</p>
+        </div>
+        <a href="{% url 'home' %}" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> Dashboard</a>
+    </div>
+
+    <div class="card mb-4">
+        <div class="card-body">
+            <form method="get" id="reportForm" class="row g-3 align-items-end">
+                <div class="col-lg-3 col-md-4 col-sm-6">
+                    <label class="form-label small text-muted mb-1" for="period">Period</label>
+                    <select name="period" id="period" class="form-select">
+                        {% for value, label in periods %}
+                        <option value="{{ value }}" {% if value == period %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-lg-2 col-md-4 col-sm-6 custom-range {% if period != 'custom' %}d-none{% endif %}">
+                    <label class="form-label small text-muted mb-1" for="date_from">From</label>
+                    <input type="date" id="date_from" name="date_from" value="{{ start }}" class="form-control">
+                </div>
+                <div class="col-lg-2 col-md-4 col-sm-6 custom-range {% if period != 'custom' %}d-none{% endif %}">
+                    <label class="form-label small text-muted mb-1" for="date_to">To</label>
+                    <input type="date" id="date_to" name="date_to" value="{{ end }}" class="form-control">
+                </div>
+                <div class="col-lg-2 col-md-4 col-sm-6">
+                    <label class="form-label small text-muted mb-1" for="group">Group by</label>
+                    <select name="group" id="group" class="form-select">
+                        {% for value, label in groups %}
+                        <option value="{{ value }}" {% if value == group %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-lg-2 col-md-4 col-sm-6">
+                    <button type="submit" class="btn btn-primary w-100">Generate report</button>
+                </div>
+            </form>
+            <div class="text-muted small mt-2">Showing {{ start }} to {{ end }}, grouped by {{ group_name }}.</div>
+        </div>
+    </div>
+
+    <div class="row g-3 mb-4">
+        <div class="col-xl-8">
+            <div class="card h-100">
+                <div class="card-body">
+                    <div class="stat-label">Total revenue</div>
+                    <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+                        <div class="rp-big">₹{{ revenue|floatformat:2 }}</div>
+                        {% if change is not None %}
+                        <span class="rp-change {% if change_up %}rp-up{% else %}rp-down{% endif %}">
+                            <i class="bi bi-arrow-{% if change_up %}up{% else %}down{% endif %}-right"></i> {{ change_abs }}%
+                        </span>
+                        {% endif %}
+                    </div>
+                    <div class="text-muted small mb-3">
+                        {{ completed }} completed order{{ completed|pluralize }} &middot; average ₹{{ average|floatformat:2 }}
+                        {% if change is not None %}
+                        &middot; vs previous {{ span_days }} day{{ span_days|pluralize }} (₹{{ prev_revenue|floatformat:2 }})
+                        {% elif prev_revenue is not None %}
+                        &middot; no sales in the previous period to compare with
+                        {% endif %}
+                    </div>
+                    {% if has_data %}
+                    <div style="position: relative; height: 320px;"><canvas id="barChart"></canvas></div>
+                    {% else %}
+                    <p class="text-muted text-center py-5 mb-0">No completed orders in this range, so there is nothing to chart.</p>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+
+        <div class="col-xl-4">
+            <div class="card h-100">
+                <div class="card-body">
+                    <h5 class="mb-0">Revenue by item</h5>
+                    <div class="text-muted small mb-3">Share of revenue from completed orders</div>
+                    {% if has_data %}
+                    <div style="position: relative; height: 320px;"><canvas id="pieChart"></canvas></div>
+                    {% else %}
+                    <p class="text-muted text-center py-5 mb-0">No data for this range.</p>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="row g-3 mb-4">
+        <div class="col-xl-7">
+            <div class="card h-100">
+                <div class="card-body">
+                    <div class="d-flex justify-content-between align-items-start mb-3">
+                        <div>
+                            <h5 class="mb-0">Order report</h5>
+                            <div class="text-muted small">Orders placed in this period, by status</div>
+                        </div>
+                        <a href="{% url 'order_export_csv' %}?date_from={{ start }}&date_to={{ end }}" class="btn btn-sm btn-outline-primary">
+                            <i class="bi bi-download"></i> Orders CSV
+                        </a>
+                    </div>
+                    <div class="row g-3">
+                        <div class="col-sm-6">
+                            <a class="rp-tile" href="{% url 'order_list' %}?date_from={{ start }}&date_to={{ end }}">
+                                <i class="bi bi-arrow-up-right rp-arrow text-muted"></i>
+                                <div class="mb-3"><span class="icon-box"><i class="bi bi-receipt"></i></span></div>
+                                <div class="stat-label">Orders placed</div>
+                                <div class="stat-value">{{ placed }}</div>
+                            </a>
+                        </div>
+                        <div class="col-sm-6">
+                            <a class="rp-tile" href="{% url 'order_list' %}?status=completed&date_from={{ start }}&date_to={{ end }}">
+                                <i class="bi bi-arrow-up-right rp-arrow text-muted"></i>
+                                <div class="mb-3"><span class="icon-box icon-box-success"><i class="bi bi-check2-circle"></i></span></div>
+                                <div class="stat-label">Completed</div>
+                                <div class="stat-value">{{ n_completed }}</div>
+                            </a>
+                        </div>
+                        <div class="col-sm-6">
+                            <a class="rp-tile" href="{% url 'order_list' %}?status=cancelled&date_from={{ start }}&date_to={{ end }}">
+                                <i class="bi bi-arrow-up-right rp-arrow text-muted"></i>
+                                <div class="mb-3"><span class="icon-box"><i class="bi bi-x-circle"></i></span></div>
+                                <div class="stat-label">Cancelled</div>
+                                <div class="stat-value">{{ n_cancelled }}</div>
+                            </a>
+                        </div>
+                        <div class="col-sm-6">
+                            <div class="rp-tile">
+                                <div class="mb-3"><span class="icon-box icon-box-warning"><i class="bi bi-hourglass-split"></i></span></div>
+                                <div class="stat-label">Active (pending + confirmed)</div>
+                                <div class="stat-value">{{ n_active }}</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-xl-5">
+            <div class="card h-100">
+                <div class="card-body">
+                    <div class="d-flex justify-content-between align-items-start mb-2">
+                        <div>
+                            <h5 class="mb-0">Top-selling items</h5>
+                            <div class="text-muted small">By servings sold</div>
+                        </div>
+                        <a href="{% url 'sales_report_csv' %}?{{ range_query }}&section=items" class="btn btn-sm btn-outline-primary">
+                            <i class="bi bi-download"></i> CSV
+                        </a>
+                    </div>
+                    {% for item in items %}
+                    <div class="d-flex align-items-center gap-3 py-3 {% if not forloop.last %}border-bottom{% endif %}">
+                        <div class="rp-rank">{{ forloop.counter }}</div>
+                        <div class="flex-grow-1">
+                            <div class="fw-semibold">{{ item.menu_item__name }}</div>
+                            <div class="text-muted small">Servings sold: {{ item.servings }}</div>
+                        </div>
+                        <div class="fw-bold">₹{{ item.revenue|floatformat:2 }}</div>
+                    </div>
+                    {% empty %}
+                    <p class="text-muted text-center py-5 mb-0">No completed orders in this range.</p>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card table-card mb-4">
+        <div class="card-body pb-2 d-flex justify-content-between align-items-center">
+            <h5 class="mb-0">Sales by {{ group_name }}</h5>
+            <a href="{% url 'sales_report_csv' %}?{{ range_query }}&section=sales" class="btn btn-sm btn-outline-primary">
+                <i class="bi bi-download"></i> CSV
+            </a>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-hover align-middle">
+                <thead>
+                    <tr><th>{{ group_name|capfirst }}</th><th>Orders</th><th>Revenue</th><th style="width: 40%;"></th></tr>
+                </thead>
+                <tbody>
+                    {% for row in series %}
+                    <tr>
+                        <td>{{ row.label }}</td>
+                        <td>{{ row.orders }}</td>
+                        <td>₹{{ row.revenue|floatformat:2 }}</td>
+                        <td>
+                            <div class="progress" style="height: 8px;">
+                                <div class="progress-bar" data-pct="{{ row.pct }}"></div>
+                            </div>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+</div>
+
+{{ chart_data|json_script:"chart-data" }}
+
+<script>
+    (function () {
+        var form = document.getElementById('reportForm');
+        var period = document.getElementById('period');
+        period.addEventListener('change', function () {
+            var custom = period.value === 'custom';
+            document.querySelectorAll('.custom-range').forEach(function (el) {
+                el.classList.toggle('d-none', !custom);
+            });
+            if (!custom) { form.submit(); }
+        });
+        document.getElementById('group').addEventListener('change', function () { form.submit(); });
+
+        document.querySelectorAll('.progress-bar[data-pct]').forEach(function (bar) {
+            bar.style.width = bar.dataset.pct + '%';
+        });
+    })();
+</script>
+
+{% if has_data %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+<script>
+    (function () {
+        var data = JSON.parse(document.getElementById('chart-data').textContent);
+        var css = getComputedStyle(document.querySelector('.report-page'));
+        var green = css.getPropertyValue('--rp-green').trim();
+        var amber = css.getPropertyValue('--rp-amber').trim();
+        var palette = [green, amber, '#4c78a8', '#e45756', '#72b7b2', '#b279a2', '#9d755d', '#54a24b', '#bab0ac'];
+
+        new Chart(document.getElementById('barChart'), {
+            type: 'bar',
+            data: {
+                labels: data.bar.labels,
+                datasets: [
+                    { type: 'bar', label: 'Revenue (₹)', data: data.bar.revenue, backgroundColor: green,
+                      borderRadius: 6, maxBarThickness: 28, yAxisID: 'y', order: 2 },
+                    { type: 'line', label: 'Completed orders', data: data.bar.orders, borderColor: amber,
+                      backgroundColor: amber, tension: 0.3, pointRadius: 3, yAxisID: 'y1', order: 1 }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                interaction: { mode: 'index', intersect: false },
+                plugins: {
+                    legend: { position: 'top', align: 'end', labels: { usePointStyle: true, boxWidth: 8 } },
+                    tooltip: {
+                        callbacks: {
+                            label: function (c) {
+                                return c.dataset.yAxisID === 'y'
+                                    ? 'Revenue: ₹' + c.parsed.y.toFixed(2)
+                                    : 'Orders: ' + c.parsed.y;
+                            }
+                        }
+                    }
+                },
+                scales: {
+                    y: { beginAtZero: true, grid: { color: '#eef2f0' },
+                         ticks: { callback: function (v) { return '₹' + v; } } },
+                    y1: { beginAtZero: true, position: 'right', grid: { drawOnChartArea: false },
+                          ticks: { precision: 0 } }
+                }
+            }
+        });
+
+        var centerText = {
+            id: 'centerText',
+            afterDraw: function (chart) {
+                var a = chart.chartArea;
+                var x = (a.left + a.right) / 2;
+                var y = (a.top + a.bottom) / 2;
+                var c = chart.ctx;
+                c.save();
+                c.textAlign = 'center';
+                c.textBaseline = 'middle';
+                c.fillStyle = '#1f2d27';
+                c.font = '700 26px Inter, sans-serif';
+                c.fillText(data.pie.servings, x, y - 8);
+                c.fillStyle = '#6b7a73';
+                c.font = '12px Inter, sans-serif';
+                c.fillText('servings sold', x, y + 16);
+                c.restore();
+            }
+        };
+
+        new Chart(document.getElementById('pieChart'), {
+            type: 'doughnut',
+            data: {
+                labels: data.pie.labels,
+                datasets: [{ data: data.pie.values, backgroundColor: palette, borderWidth: 2, borderColor: '#fff' }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                cutout: '68%',
+                plugins: {
+                    legend: { position: 'bottom', labels: { usePointStyle: true, boxWidth: 8 } },
+                    tooltip: {
+                        callbacks: {
+                            label: function (c) {
+                                var total = c.dataset.data.reduce(function (a, b) { return a + b; }, 0);
+                                var pct = total ? (c.parsed * 100 / total).toFixed(1) : 0;
+                                return c.label + ': ₹' + c.parsed.toFixed(2) + ' (' + pct + '%)';
+                            }
+                        }
+                    }
+                }
+            },
+            plugins: [centerText]
+        });
+    })();
+</script>
+{% endif %}
+{% endblock %}

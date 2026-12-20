@@ -2258,3 +2258,33 @@ class StockMovementTests(TestCase):
         with self.assertRaises(OrderError):
             confirm_order(self.order.id, self.user)
         self.assertEqual(StockMovement.objects.count(), 0)
+
+class ReportTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_superuser('boss', password='pass12345')
+        self.staff = User.objects.create_user('waiter', password='pass12345')
+        item = MenuItem.objects.create(name='=Evil Item', category='main', price=Decimal('100'))
+        for status, qty in ((Order.COMPLETED, 2), (Order.PENDING, 5)):
+            order = Order.objects.create(created_by=self.staff, order_type=Order.TAKEAWAY,
+                                         status=status, customer_name='=cmd')
+            OrderItem.objects.create(order=order, menu_item=item, quantity=qty, unit_price=item.price)
+            order.recalculate_total()
+            if status == Order.COMPLETED:
+                Order.objects.filter(pk=order.pk).update(completed_at=timezone.now())
+
+    def test_report_counts_only_completed_orders(self):
+        self.client.login(username='boss', password='pass12345')
+        response = self.client.get(reverse('sales_report'))
+        self.assertEqual(response.context['revenue'], Decimal('200.00'))
+        self.assertEqual(response.context['completed'], 1)
+
+    def test_staff_cannot_open_reports_or_exports(self):
+        self.client.login(username='waiter', password='pass12345')
+        for name in ('sales_report', 'sales_report_csv', 'order_export_csv'):
+            self.assertEqual(self.client.get(reverse(name)).status_code, 403)
+
+    def test_csv_neutralises_formulas(self):
+        self.client.login(username='boss', password='pass12345')
+        body = self.client.get(reverse('order_export_csv')).content.decode('utf-8-sig')
+        self.assertIn("'=cmd", body)
+        self.assertNotIn(',=cmd', body)
