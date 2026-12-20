@@ -1,0 +1,57 @@
+{% extends 'base.html' %}
+{% block title %}{% if order %}Edit order #{{ order.id }}{% else %}New order{% endif %}{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h2>{% if order %}Edit order #{{ order.id }}{% else %}New order{% endif %}</h2>
+        <p>
+            {% if order %}Change the details of this pending order.{% else %}Start an order, then add items on the next page.{% endif %}
+        </p>
+    </div>
+</div>
+
+<div class="row">
+    <div class="col-lg-7 col-xl-6">
+        <div class="card card-accent">
+            <div class="card-body p-4">
+                <form method="post" novalidate>
+                    {% csrf_token %}
+
+                    {% if form.non_field_errors %}
+                        <div class="alert alert-danger py-2">
+                            {% for error in form.non_field_errors %}{{ error }}{% endfor %}
+                        </div>
+                    {% endif %}
+
+                    {% for field in form %}
+                    <div class="mb-3" {% if field.name == 'table_number' %}id="table-field"{% endif %}>
+                        <label class="form-label" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                        {{ field }}
+                        {% for error in field.errors %}
+                            <div class="field-error">{{ error }}</div>
+                        {% endfor %}
+                    </div>
+                    {% endfor %}
+
+                    <button type="submit" class="btn btn-primary">
+                        {% if order %}Save changes{% else %}Create order{% endif %}
+                    </button>
+                    <a href="{% if order %}{% url 'order_detail' order.id %}{% else %}{% url 'order_list' %}{% endif %}"
+                       class="btn btn-outline-secondary">Cancel</a>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    (function () {
+        const type = document.getElementById('id_order_type');
+        const tableField = document.getElementById('table-field');
+        function sync() { tableField.style.display = type.value === 'dine_in' ? '' : 'none'; }
+        type.addEventListener('change', sync);
+        sync();
+    })();
+</script>
+{% endblock %}

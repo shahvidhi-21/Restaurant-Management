@@ -1,0 +1,138 @@
+{% extends 'base.html' %}
+{% block title %}Order #{{ order.id }}{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h2>
+            Order #{{ order.id }}
+            <span class="status-badge status-{{ order.status }} ms-2 align-middle">{{ order.get_status_display }}</span>
+        </h2>
+        <p>
+            {{ order.get_order_type_display }}{% if order.table_number %} &middot; Table {{ order.table_number }}{% endif %}
+            &middot; placed {{ order.created_at|date:"d M Y, H:i" }}
+        </p>
+    </div>
+    <a href="{% url 'order_list' %}" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> Back to orders</a>
+</div>
+
+{% if not can_edit %}
+<div class="alert alert-info">
+    This order is <strong>{{ order.get_status_display|lower }}</strong>, so its items can no longer be changed.
+</div>
+{% endif %}
+
+<div class="row g-3">
+    <div class="col-lg-8">
+        <div class="card table-card mb-3">
+            <div class="card-body pb-2"><h5 class="mb-0">Items</h5></div>
+
+            {% if items %}
+            <div class="table-responsive">
+                <table class="table table-hover align-middle">
+                    <thead>
+                        <tr>
+                            <th>Item</th>
+                            <th>Price</th>
+                            <th>Servings</th>
+                            <th>Line total</th>
+                            {% if can_edit %}<th class="text-end">Actions</th>{% endif %}
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for item in items %}
+                        <tr>
+                            <td class="fw-semibold">{{ item.menu_item.name }}</td>
+                            <td>₹{{ item.unit_price|floatformat:2 }}</td>
+                            <td>
+                                {% if can_edit %}
+                                <form method="post" action="{% url 'order_item_update' item.id %}" class="d-flex align-items-center gap-2">
+                                    {% csrf_token %}
+                                    <input type="number" name="quantity" value="{{ item.quantity }}"
+                                           min="1" max="{{ max_quantity }}" class="form-control form-control-sm" style="width: 90px;">
+                                    <button type="submit" class="btn btn-sm btn-outline-primary">Save</button>
+                                </form>
+                                {% else %}
+                                    {{ item.quantity }}
+                                {% endif %}
+                            </td>
+                            <td>₹{{ item.line_total|floatformat:2 }}</td>
+                            {% if can_edit %}
+                            <td class="text-end">
+                                <form method="post" action="{% url 'order_item_delete' item.id %}" class="d-inline"
+                                      onsubmit="return confirm('Remove {{ item.menu_item.name|escapejs }} from this order?');">
+                                    {% csrf_token %}
+                                    <button type="submit" class="btn btn-sm btn-outline-danger">Remove</button>
+                                </form>
+                            </td>
+                            {% endif %}
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                    <tfoot>
+                        <tr>
+                            <td colspan="3" class="text-end fw-semibold">Total</td>
+                            <td class="fw-bold">₹{{ order.total_amount|floatformat:2 }}</td>
+                            {% if can_edit %}<td></td>{% endif %}
+                        </tr>
+                    </tfoot>
+                </table>
+            </div>
+            {% else %}
+            <div class="px-3 pb-3">
+                <div class="alert alert-warning mb-0">
+                    <i class="bi bi-exclamation-triangle"></i> No items yet.
+                    {% if can_edit %}Add the first item below.{% endif %}
+                </div>
+            </div>
+            {% endif %}
+        </div>
+
+        {% if can_edit %}
+        <div class="card card-accent">
+            <div class="card-body p-4">
+                <h5 class="mb-3">Add item</h5>
+                {% if has_orderable_items %}
+                <form method="post" action="{% url 'order_add_item' order.id %}" novalidate>
+                    {% csrf_token %}
+                    {% include '_form_fields.html' with form=item_form %}
+                    <button type="submit" class="btn btn-primary">Add to order</button>
+                </form>
+                {% else %}
+                    <p class="text-muted mb-0">
+                        There are no items to order yet. Active menu items with a recipe appear here.
+                    </p>
+                {% endif %}
+            </div>
+        </div>
+        {% endif %}
+    </div>
+
+    <div class="col-lg-4">
+        <div class="card card-accent">
+            <div class="card-body">
+                <div class="stat-label">Order total</div>
+                <div class="stat-value mb-3">₹{{ order.total_amount|floatformat:2 }}</div>
+
+                <div class="d-flex justify-content-between small mb-2">
+                    <span class="text-muted">Customer</span><span>{{ order.customer_name|default:"-" }}</span>
+                </div>
+                <div class="d-flex justify-content-between small mb-2">
+                    <span class="text-muted">Type</span>
+                    <span>{{ order.get_order_type_display }}{% if order.table_number %}, table {{ order.table_number }}{% endif %}</span>
+                </div>
+                <div class="d-flex justify-content-between small mb-2">
+                    <span class="text-muted">Created by</span><span>{{ order.created_by.username }}</span>
+                </div>
+
+                {% if can_edit %}
+                    <a href="{% url 'order_edit' order.id %}" class="btn btn-outline-primary btn-sm w-100 mt-3">Edit details</a>
+                    <p class="text-muted small mt-3 mb-0">
+                        Stock is only used when the order is confirmed, so a pending order does not change any ingredient quantities.
+                    </p>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

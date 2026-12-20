@@ -11,6 +11,7 @@ from .models import Ingrident, MenuItem, Recipe, Order, OrderItem, OrderConsumpt
 from django.db import IntegrityError, connection, transaction
 from django.db.models import ProtectedError
 from django.test.utils import CaptureQueriesContext
+from .views import claim_pending_order
 
 class AuthTests(TestCase):
     def setUp(self):
@@ -1166,3 +1167,396 @@ class OrderListTests(TestCase):
         with CaptureQueriesContext(connection) as large:
             self.client.get(reverse('order_list'))
         self.assertEqual(len(small), len(large))
+
+class OrderFlowTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_superuser('admin', 'a@example.com', 'pass12345')
+        self.staff = User.objects.create_user('staff', password='pass12345')
+        self.staff2 = User.objects.create_user('staff2', password='pass12345')
+
+        self.rice = Ingrident.objects.create(name='Rice', unit='g', quantity=2000, low_stock_threshold=10)
+        self.paneer = Ingrident.objects.create(name='Paneer', unit='g', quantity=1000, low_stock_threshold=10)
+        self.oil = Ingrident.objects.create(name='Oil', unit='ml', quantity=500, low_stock_threshold=10)
+        self.bread = Ingrident.objects.create(name='Bread', unit='pcs', quantity=20, low_stock_threshold=10)
+
+        self.pr = MenuItem.objects.create(name='Paneer Rice', category='main', price=Decimal('180.00'))
+        self.ps = MenuItem.objects.create(name='Paneer Sandwich', category='snack', price=Decimal('120.00'))
+        self.bare = MenuItem.objects.create(name='Bare Item', category='other', price=Decimal('50.00'))
+        self.old = MenuItem.objects.create(name='Old Special', category='other',
+                                           price=Decimal('90.00'), is_active=False)
+        for item, lines in [
+            (self.pr, [(self.rice, 200), (self.paneer, 100), (self.oil, 20)]),
+            (self.ps, [(self.bread, 2), (self.paneer, 80), (self.oil, 10)]),
+            (self.old, [(self.rice, 10)]),
+        ]:
+            for ingredient, qty in lines:
+                Recipe.objects.create(menu_item=item, ingredient=ingredient, quantity_required=qty)
+
+    def login(self, username):
+        self.client.login(username=username, password='pass12345')
+
+    def new_order(self, user=None, **kwargs):
+        kwargs.setdefault('order_type', Order.TAKEAWAY)
+        return Order.objects.create(created_by=user or self.staff, **kwargs)
+
+    def add_line(self, order, item, quantity):
+        line = OrderItem.objects.create(order=order, menu_item=item, quantity=quantity, unit_price=item.price)
+        order.recalculate_total()
+        return line
+
+    def add_url(self, order):
+        return reverse('order_add_item', args=[order.id])
+
+    def post_add(self, order, item, quantity, **extra):
+        data = {'menu_item': item.id, 'quantity': quantity}
+        data.update(extra)
+        return self.client.post(self.add_url(order), data)
+
+    def stock(self):
+        return {i.name: i.quantity for i in Ingrident.objects.all()}
+
+    # ---------- creating an order ----------
+    def test_create_page_needs_login_and_opens(self):
+        self.assertEqual(self.client.get(reverse('order_create')).status_code, 302)
+        self.login('staff')
+        self.assertEqual(self.client.get(reverse('order_create')).status_code, 200)
+
+    def test_staff_creates_takeaway_order(self):
+        self.login('staff')
+        response = self.client.post(reverse('order_create'),
+                                    {'order_type': 'takeaway', 'customer_name': 'Asha'})
+        order = Order.objects.get()
+        self.assertRedirects(response, reverse('order_detail', args=[order.id]))
+        self.assertEqual(order.created_by, self.staff)
+        self.assertEqual(order.status, Order.PENDING)
+        self.assertEqual(order.total_amount, Decimal('0.00'))
+        self.assertIsNone(order.table_number)
+        self.assertEqual(order.customer_name, 'Asha')
+
+    def test_dine_in_order_with_table(self):
+        self.login('staff')
+        self.client.post(reverse('order_create'), {'order_type': 'dine_in', 'table_number': 5})
+        self.assertEqual(Order.objects.get().table_number, 5)
+
+    def test_dine_in_needs_table_number(self):
+        self.login('staff')
+        response = self.client.post(reverse('order_create'), {'order_type': 'dine_in'})
+        self.assertIn('table_number', response.context['form'].errors)
+        self.assertEqual(Order.objects.count(), 0)
+
+    def test_bad_table_numbers_rejected(self):
+        self.login('staff')
+        for bad in ['0', '-1', '501', 'abc']:
+            response = self.client.post(reverse('order_create'), {'order_type': 'dine_in', 'table_number': bad})
+            self.assertIn('table_number', response.context['form'].errors, msg=f'table {bad!r}')
+        self.assertEqual(Order.objects.count(), 0)
+
+    def test_takeaway_ignores_a_table_number(self):
+        self.login('staff')
+        self.client.post(reverse('order_create'), {'order_type': 'takeaway', 'table_number': 7})
+        self.assertIsNone(Order.objects.get().table_number)
+
+    def test_invalid_order_type_rejected(self):
+        self.login('staff')
+        response = self.client.post(reverse('order_create'), {'order_type': 'delivery'})
+        self.assertIn('order_type', response.context['form'].errors)
+
+    def test_customer_name_is_optional_trimmed_and_checked(self):
+        self.login('staff')
+        self.client.post(reverse('order_create'), {'order_type': 'takeaway'})
+        self.client.post(reverse('order_create'), {'order_type': 'takeaway', 'customer_name': '  Asha    Rao '})
+        names = sorted(Order.objects.values_list('customer_name', flat=True))
+        self.assertEqual(names, ['', 'Asha Rao'])
+        response = self.client.post(reverse('order_create'),
+                                    {'order_type': 'takeaway', 'customer_name': '<b>x</b>'})
+        self.assertIn('customer_name', response.context['form'].errors)
+        self.assertEqual(Order.objects.count(), 2)
+
+    def test_creator_status_and_total_cannot_be_spoofed(self):
+        self.login('staff')
+        self.client.post(reverse('order_create'), {
+            'order_type': 'takeaway', 'created_by': self.admin.id,
+            'status': 'confirmed', 'total_amount': '1.00',
+        })
+        order = Order.objects.get()
+        self.assertEqual(order.created_by, self.staff)
+        self.assertEqual(order.status, Order.PENDING)
+        self.assertEqual(order.total_amount, Decimal('0.00'))
+
+    def test_admin_can_create_orders_too(self):
+        self.login('admin')
+        self.client.post(reverse('order_create'), {'order_type': 'takeaway'})
+        self.assertEqual(Order.objects.get().created_by, self.admin)
+
+    # ---------- editing order details ----------
+    def test_owner_edits_pending_order(self):
+        order = self.new_order()
+        self.login('staff')
+        self.client.post(reverse('order_edit', args=[order.id]),
+                         {'order_type': 'dine_in', 'table_number': 3, 'customer_name': 'Ravi'})
+        order.refresh_from_db()
+        self.assertEqual((order.order_type, order.table_number, order.customer_name), ('dine_in', 3, 'Ravi'))
+
+    def test_switching_to_takeaway_clears_the_table(self):
+        order = self.new_order(order_type=Order.DINE_IN, table_number=4)
+        self.login('staff')
+        self.client.post(reverse('order_edit', args=[order.id]), {'order_type': 'takeaway', 'table_number': 4})
+        order.refresh_from_db()
+        self.assertIsNone(order.table_number)
+
+    def test_other_staff_cannot_edit(self):
+        order = self.new_order()
+        self.login('staff2')
+        self.assertEqual(self.client.get(reverse('order_edit', args=[order.id])).status_code, 404)
+        self.assertEqual(self.client.post(reverse('order_edit', args=[order.id]),
+                                          {'order_type': 'takeaway', 'customer_name': 'Hacked'}).status_code, 404)
+
+    def test_admin_can_edit_any_pending_order(self):
+        order = self.new_order()
+        self.login('admin')
+        self.client.post(reverse('order_edit', args=[order.id]), {'order_type': 'takeaway', 'customer_name': 'Fixed'})
+        order.refresh_from_db()
+        self.assertEqual(order.customer_name, 'Fixed')
+
+    def test_confirmed_order_cannot_be_edited(self):
+        order = self.new_order(customer_name='Before')
+        Order.objects.filter(pk=order.pk).update(status=Order.CONFIRMED)
+        self.login('staff')
+        response = self.client.post(reverse('order_edit', args=[order.id]),
+                                    {'order_type': 'takeaway', 'customer_name': 'After'})
+        self.assertRedirects(response, reverse('order_detail', args=[order.id]))
+        order.refresh_from_db()
+        self.assertEqual(order.customer_name, 'Before')
+
+    # ---------- who can see an order ----------
+    def test_detail_requires_login(self):
+        order = self.new_order()
+        self.assertEqual(self.client.get(reverse('order_detail', args=[order.id])).status_code, 302)
+
+    def test_owner_and_admin_can_open_but_other_staff_cannot(self):
+        order = self.new_order()
+        url = reverse('order_detail', args=[order.id])
+        self.login('staff')
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.client.logout()
+        self.login('admin')
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.client.logout()
+        self.login('staff2')
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_unknown_order_gives_404(self):
+        self.login('admin')
+        self.assertEqual(self.client.get(reverse('order_detail', args=[9999])).status_code, 404)
+
+    def test_confirmed_order_page_has_no_edit_controls(self):
+        order = self.new_order()
+        line = self.add_line(order, self.pr, 2)
+        Order.objects.filter(pk=order.pk).update(status=Order.CONFIRMED)
+        self.login('staff')
+        response = self.client.get(reverse('order_detail', args=[order.id]))
+        self.assertNotContains(response, self.add_url(order))
+        self.assertNotContains(response, reverse('order_item_update', args=[line.id]))
+        self.assertNotContains(response, reverse('order_item_delete', args=[line.id]))
+        self.assertContains(response, 'can no longer be changed')
+
+    def test_list_links_to_detail_and_new_order(self):
+        order = self.new_order()
+        self.login('staff')
+        response = self.client.get(reverse('order_list'))
+        self.assertContains(response, reverse('order_detail', args=[order.id]))
+        self.assertContains(response, reverse('order_create'))
+
+    # ---------- adding items ----------
+    def test_adding_an_item_copies_price_and_updates_total(self):
+        order = self.new_order()
+        self.login('staff')
+        response = self.post_add(order, self.pr, 2)
+        self.assertRedirects(response, reverse('order_detail', args=[order.id]))
+        line = OrderItem.objects.get(order=order)
+        self.assertEqual((line.quantity, line.unit_price), (2, Decimal('180.00')))
+        order.refresh_from_db()
+        self.assertEqual(order.total_amount, Decimal('360.00'))
+
+    def test_demo_scenario_total_is_720_and_stock_is_untouched(self):
+        order = self.new_order()
+        before = self.stock()
+        self.login('staff')
+        self.post_add(order, self.pr, 2)
+        self.post_add(order, self.ps, 3)
+        order.refresh_from_db()
+        self.assertEqual(order.total_amount, Decimal('720.00'))
+        self.assertEqual(order.items.count(), 2)
+        self.assertEqual(self.stock(), before)            # pending orders deduct nothing
+
+    def test_adding_the_same_item_again_merges_into_one_row(self):
+        order = self.new_order()
+        self.login('staff')
+        self.post_add(order, self.pr, 2)
+        self.post_add(order, self.pr, 1)
+        line = OrderItem.objects.get(order=order, menu_item=self.pr)
+        self.assertEqual(line.quantity, 3)
+        self.assertEqual(OrderItem.objects.filter(order=order).count(), 1)
+        order.refresh_from_db()
+        self.assertEqual(order.total_amount, Decimal('540.00'))
+
+    def test_merged_quantity_cannot_pass_the_limit(self):
+        order = self.new_order()
+        self.add_line(order, self.pr, 50)
+        self.login('staff')
+        self.post_add(order, self.pr, 1)
+        self.assertEqual(OrderItem.objects.get(order=order).quantity, 50)
+
+    def test_bad_quantities_rejected(self):
+        order = self.new_order()
+        self.login('staff')
+        for bad in ['0', '-1', '51', 'abc', '']:
+            response = self.post_add(order, self.pr, bad)
+            self.assertEqual(response.status_code, 200, msg=f'quantity {bad!r}')
+            self.assertIn('quantity', response.context['item_form'].errors, msg=f'quantity {bad!r}')
+        self.assertEqual(OrderItem.objects.count(), 0)
+
+    def test_inactive_unknown_and_recipe_less_items_rejected(self):
+        order = self.new_order()
+        self.login('staff')
+        for item_id in [self.old.id, self.bare.id, 9999]:
+            response = self.client.post(self.add_url(order), {'menu_item': item_id, 'quantity': 1})
+            self.assertIn('menu_item', response.context['item_form'].errors, msg=f'item {item_id}')
+        self.assertEqual(OrderItem.objects.count(), 0)
+
+    def test_dropdown_lists_only_orderable_items(self):
+        order = self.new_order()
+        self.login('staff')
+        response = self.client.get(reverse('order_detail', args=[order.id]))
+        queryset = response.context['item_form'].fields['menu_item'].queryset
+        self.assertEqual(set(queryset), {self.pr, self.ps})
+
+    def test_out_of_stock_item_can_still_be_added_to_a_pending_order(self):
+        Ingrident.objects.filter(name='Oil').update(quantity=0)
+        order = self.new_order()
+        self.login('staff')
+        self.post_add(order, self.pr, 1)
+        self.assertEqual(OrderItem.objects.filter(order=order).count(), 1)
+
+    def test_browser_cannot_choose_the_price_or_total(self):
+        order = self.new_order()
+        self.login('staff')
+        self.post_add(order, self.pr, 1, unit_price='1.00', total_amount='1.00', price='1.00')
+        line = OrderItem.objects.get(order=order)
+        self.assertEqual(line.unit_price, Decimal('180.00'))
+        order.refresh_from_db()
+        self.assertEqual(order.total_amount, Decimal('180.00'))
+
+    def test_existing_line_keeps_its_price_and_new_orders_use_the_new_price(self):
+        order = self.new_order()
+        self.login('staff')
+        self.post_add(order, self.pr, 2)
+        MenuItem.objects.filter(pk=self.pr.pk).update(price=Decimal('200.00'))
+        self.post_add(order, self.pr, 1)
+        line = OrderItem.objects.get(order=order)
+        self.assertEqual((line.quantity, line.unit_price), (3, Decimal('180.00')))
+
+        other = self.new_order()
+        self.post_add(other, self.pr, 1)
+        self.assertEqual(OrderItem.objects.get(order=other).unit_price, Decimal('200.00'))
+
+    def test_cannot_add_to_someone_elses_order(self):
+        order = self.new_order(user=self.staff2)
+        self.login('staff')
+        self.assertEqual(self.post_add(order, self.pr, 1).status_code, 404)
+        self.assertEqual(OrderItem.objects.count(), 0)
+
+    def test_admin_can_add_to_any_pending_order(self):
+        order = self.new_order(user=self.staff2)
+        self.login('admin')
+        self.post_add(order, self.pr, 1)
+        self.assertEqual(OrderItem.objects.filter(order=order).count(), 1)
+
+    def test_cannot_add_to_a_non_pending_order(self):
+        for status in [Order.CONFIRMED, Order.COMPLETED, Order.CANCELLED]:
+            order = self.new_order()
+            Order.objects.filter(pk=order.pk).update(status=status)
+            self.login('staff')
+            response = self.client.post(self.add_url(order), {'menu_item': self.pr.id, 'quantity': 1}, follow=True)
+            self.assertContains(response, 'can no longer be changed')
+            self.assertEqual(OrderItem.objects.filter(order=order).count(), 0, msg=status)
+
+    def test_claim_helper_only_succeeds_for_pending_orders(self):
+        order = self.new_order()
+        with transaction.atomic():
+            self.assertTrue(claim_pending_order(order.id))
+        Order.objects.filter(pk=order.pk).update(status=Order.CONFIRMED)
+        with transaction.atomic():
+            self.assertFalse(claim_pending_order(order.id))
+
+    # ---------- changing and removing items ----------
+    def test_update_quantity_recalculates_total(self):
+        order = self.new_order()
+        line = self.add_line(order, self.pr, 2)
+        self.login('staff')
+        self.client.post(reverse('order_item_update', args=[line.id]), {'quantity': 5})
+        line.refresh_from_db()
+        order.refresh_from_db()
+        self.assertEqual(line.quantity, 5)
+        self.assertEqual(order.total_amount, Decimal('900.00'))
+
+    def test_invalid_quantity_update_is_ignored(self):
+        order = self.new_order()
+        line = self.add_line(order, self.pr, 2)
+        self.login('staff')
+        for bad in ['0', '51', 'abc', '-3', '']:
+            self.client.post(reverse('order_item_update', args=[line.id]), {'quantity': bad})
+        line.refresh_from_db()
+        self.assertEqual(line.quantity, 2)
+
+    def test_remove_line_recalculates_total(self):
+        order = self.new_order()
+        first = self.add_line(order, self.pr, 2)
+        self.add_line(order, self.ps, 3)
+        self.login('staff')
+        response = self.client.post(reverse('order_item_delete', args=[first.id]))
+        self.assertRedirects(response, reverse('order_detail', args=[order.id]))
+        order.refresh_from_db()
+        self.assertEqual(order.total_amount, Decimal('360.00'))
+        self.assertEqual(order.items.count(), 1)
+
+    def test_removing_the_last_line_gives_zero_total(self):
+        order = self.new_order()
+        line = self.add_line(order, self.pr, 2)
+        self.login('staff')
+        self.client.post(reverse('order_item_delete', args=[line.id]))
+        order.refresh_from_db()
+        self.assertEqual(order.total_amount, Decimal('0.00'))
+
+    def test_other_staff_cannot_change_or_remove_lines(self):
+        order = self.new_order(user=self.staff2)
+        line = self.add_line(order, self.pr, 2)
+        self.login('staff')
+        self.assertEqual(self.client.post(reverse('order_item_update', args=[line.id]), {'quantity': 9}).status_code, 404)
+        self.assertEqual(self.client.post(reverse('order_item_delete', args=[line.id])).status_code, 404)
+        line.refresh_from_db()
+        self.assertEqual(line.quantity, 2)
+
+    def test_lines_of_non_pending_orders_are_locked(self):
+        order = self.new_order()
+        line = self.add_line(order, self.pr, 2)
+        Order.objects.filter(pk=order.pk).update(status=Order.CONFIRMED)
+        self.login('staff')
+        self.client.post(reverse('order_item_update', args=[line.id]), {'quantity': 9})
+        self.client.post(reverse('order_item_delete', args=[line.id]))
+        line.refresh_from_db()
+        self.assertEqual(line.quantity, 2)
+        self.assertEqual(OrderItem.objects.count(), 1)
+
+    def test_unknown_line_gives_404(self):
+        self.login('admin')
+        self.assertEqual(self.client.post(reverse('order_item_update', args=[9999]), {'quantity': 1}).status_code, 404)
+        self.assertEqual(self.client.post(reverse('order_item_delete', args=[9999])).status_code, 404)
+
+    def test_state_changing_urls_reject_get(self):
+        order = self.new_order()
+        line = self.add_line(order, self.pr, 1)
+        self.login('staff')
+        self.assertEqual(self.client.get(self.add_url(order)).status_code, 405)
+        self.assertEqual(self.client.get(reverse('order_item_update', args=[line.id])).status_code, 405)
+        self.assertEqual(self.client.get(reverse('order_item_delete', args=[line.id])).status_code, 405)

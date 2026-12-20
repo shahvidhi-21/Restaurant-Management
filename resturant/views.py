@@ -10,13 +10,14 @@ from django.core.cache import cache
 from django.utils.http import url_has_allowed_host_and_scheme
 from .forms import (LoginForm, IngridentForm, StaffCreateForm, StaffEditForm,
                     StaffPasswordResetForm, ChangePasswordForm, MenuItemForm,
-                    RecipeLineForm, RecipeQuantityForm)
+                    RecipeLineForm, RecipeQuantityForm, OrderForm, OrderItemForm,
+                    OrderItemQuantityForm, MAX_ORDER_QUANTITY)
 
 from django.contrib.auth.models import User
 from django.core.paginator import Paginator
 from django.db.models import Q,F, ProtectedError,Count
 
-from .models import Ingrident,MenuItem,Recipe,Order
+from .models import Ingrident,MenuItem,Recipe,Order,OrderItem
 from .forms import IngridentForm
 # Create your views here.
 MAX_LOGIN_ATTEMPTS = 5
@@ -488,3 +489,159 @@ def order_list(request):
         'statuses': Order.STATUS_CHOICES,
         'types': Order.TYPE_CHOICES,
     })
+
+def get_order_for_user(request, id):
+    """Staff can only reach their own orders. Admins can reach all of them."""
+    orders = Order.objects.select_related('created_by')
+    if not request.user.is_superuser:
+        orders = orders.filter(created_by=request.user)
+    return get_object_or_404(orders, id=id)
+
+
+def claim_pending_order(order_id):
+    """Call this inside transaction.atomic(). It writes to the order row only if
+    the order is still pending. Returns True if it is, False if it has already
+    been confirmed, completed or cancelled."""
+    return Order.objects.filter(pk=order_id, status=Order.PENDING).update(status=Order.PENDING) == 1
+
+
+def render_order_detail(request, order, item_form=None):
+    items = list(order.items.select_related('menu_item').order_by('menu_item__name'))
+    can_edit = order.is_pending
+    if can_edit and item_form is None:
+        item_form = OrderItemForm()
+    return render(request, 'order_detail.html', {
+        'order': order,
+        'items': items,
+        'can_edit': can_edit,
+        'item_form': item_form,
+        'has_orderable_items': can_edit and item_form.fields['menu_item'].queryset.exists(),
+        'max_quantity': MAX_ORDER_QUANTITY,
+    })
+
+
+@login_required
+def order_create(request):
+    if request.method == 'POST':
+        form = OrderForm(request.POST)
+        if form.is_valid():
+            order = form.save(commit=False)
+            order.created_by = request.user      # never taken from the form
+            order.status = Order.PENDING
+            order.save()
+            messages.success(request, f'Order #{order.id} created. Now add items.')
+            return redirect('order_detail', id=order.id)
+        messages.error(request, 'Please correct the errors below.')
+    else:
+        form = OrderForm()
+
+    return render(request, 'order_form.html', {'form': form})
+
+
+@login_required
+def order_edit(request, id):
+    order = get_order_for_user(request, id)
+    if not order.is_pending:
+        messages.error(request, 'Only pending orders can be edited.')
+        return redirect('order_detail', id=order.id)
+
+    if request.method == 'POST':
+        form = OrderForm(request.POST, instance=order)
+        if form.is_valid():
+            form.save()
+            messages.success(request, f'Order #{order.id} updated.')
+            return redirect('order_detail', id=order.id)
+        messages.error(request, 'Please correct the errors below.')
+    else:
+        form = OrderForm(instance=order)
+
+    return render(request, 'order_form.html', {'form': form, 'order': order})
+
+
+@login_required
+def order_detail(request, id):
+    order = get_order_for_user(request, id)
+    return render_order_detail(request, order)
+
+
+@login_required
+@require_POST
+def order_add_item(request, id):
+    order = get_order_for_user(request, id)
+
+    form = OrderItemForm(request.POST)
+    if not form.is_valid():
+        messages.error(request, 'Please correct the errors below.')
+        return render_order_detail(request, order, form)
+
+    menu_item = form.cleaned_data['menu_item']
+    quantity = form.cleaned_data['quantity']
+
+    with transaction.atomic():
+        if not claim_pending_order(order.id):
+            messages.error(request, 'This order can no longer be changed.')
+            return redirect('order_detail', id=order.id)
+
+        line = OrderItem.objects.filter(order=order, menu_item=menu_item).first()
+        if line:
+            new_quantity = line.quantity + quantity
+            if new_quantity > MAX_ORDER_QUANTITY:
+                messages.error(
+                    request,
+                    f'An order can have at most {MAX_ORDER_QUANTITY} servings of {menu_item.name}.'
+                )
+                return redirect('order_detail', id=order.id)
+            line.quantity = new_quantity            # keeps the price it was added at
+            line.save(update_fields=['quantity'])
+            messages.success(request, f'{menu_item.name} is now {new_quantity} servings.')
+        else:
+            OrderItem.objects.create(
+                order=order, menu_item=menu_item,
+                quantity=quantity, unit_price=menu_item.price,   # price copied from the menu
+            )
+            messages.success(request, f'{quantity} x {menu_item.name} added.')
+        order.recalculate_total()
+
+    return redirect('order_detail', id=order.id)
+
+
+@login_required
+@require_POST
+def order_item_update(request, id):
+    line = get_object_or_404(OrderItem.objects.select_related('menu_item'), id=id)
+    order = get_order_for_user(request, line.order_id)
+
+    form = OrderItemQuantityForm(request.POST)
+    if not form.is_valid():
+        for error in form.errors.get('quantity', []):
+            messages.error(request, f'{line.menu_item.name}: {error}')
+        return redirect('order_detail', id=order.id)
+
+    with transaction.atomic():
+        if not claim_pending_order(order.id):
+            messages.error(request, 'This order can no longer be changed.')
+            return redirect('order_detail', id=order.id)
+        line.quantity = form.cleaned_data['quantity']
+        line.save(update_fields=['quantity'])
+        order.recalculate_total()
+
+    messages.success(request, f'{line.menu_item.name} quantity updated.')
+    return redirect('order_detail', id=order.id)
+
+
+@login_required
+@require_POST
+def order_item_delete(request, id):
+    line = get_object_or_404(OrderItem.objects.select_related('menu_item'), id=id)
+    order = get_order_for_user(request, line.order_id)
+
+    with transaction.atomic():
+        if not claim_pending_order(order.id):
+            messages.error(request, 'This order can no longer be changed.')
+            return redirect('order_detail', id=order.id)
+        name = line.menu_item.name
+        line.delete()
+        order.recalculate_total()
+
+    messages.success(request, f'{name} removed from the order.')
+    return redirect('order_detail', id=order.id)

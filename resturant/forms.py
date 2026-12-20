@@ -5,11 +5,13 @@ from django import forms
 from django.contrib.auth.forms import AuthenticationForm, UserCreationForm,SetPasswordForm, PasswordChangeForm
 from django.contrib.auth.models import User
 
-from .models import Ingrident,MenuItem,Recipe
+from .models import Ingrident,MenuItem,Recipe,Order
 
 MAX_VALUE = 1_000_000
 MAX_PRICE = Decimal('100000.00')
 MAX_RECIPE_QUANTITY = 100_000
+MAX_ORDER_QUANTITY = 50
+MAX_TABLE_NUMBER = 500
 NAME_PATTERN = re.compile(r"[\w \-'().&]+")
 
 
@@ -233,3 +235,82 @@ class RecipeLineForm(RecipeQuantityForm):
         field.error_messages['invalid_choice'] = (
             'Choose an ingredient from the list (it may already be in this recipe).'
         )
+
+class OrderForm(BootstrapFormMixin, forms.ModelForm):
+    class Meta:
+        model = Order
+        fields = ['order_type', 'table_number', 'customer_name']
+        labels = {
+            'order_type': 'Order type',
+            'table_number': 'Table number',
+            'customer_name': 'Customer name (optional)',
+        }
+        widgets = {
+            'order_type': forms.Select(attrs={'class': 'form-select'}),
+            'table_number': forms.NumberInput(attrs={'min': 1}),
+            'customer_name': forms.TextInput(attrs={'placeholder': 'e.g. Asha'}),
+        }
+
+    def clean_customer_name(self):
+        name = ' '.join(self.cleaned_data.get('customer_name', '').split())
+        if name and not NAME_PATTERN.fullmatch(name):
+            raise forms.ValidationError(
+                "Name can contain letters, numbers, spaces and - ' ( ) . & only."
+            )
+        return name
+
+    def clean(self):
+        cleaned = super().clean()
+        order_type = cleaned.get('order_type')
+        table = cleaned.get('table_number')
+
+        if order_type == Order.DINE_IN:
+            if table is None:
+                self.add_error('table_number', 'Table number is required for dine-in orders.')
+            elif table > MAX_TABLE_NUMBER:
+                self.add_error('table_number', f'Table number cannot be more than {MAX_TABLE_NUMBER}.')
+        elif order_type == Order.TAKEAWAY:
+            cleaned['table_number'] = None          # takeaway never has a table
+        return cleaned
+
+
+class OrderItemForm(BootstrapFormMixin, forms.Form):
+    menu_item = forms.ModelChoiceField(
+        queryset=MenuItem.objects.none(),
+        label='Menu item',
+        empty_label='Select an item',
+        widget=forms.Select(attrs={'class': 'form-select'}),
+    )
+    quantity = forms.IntegerField(
+        label='Servings',
+        min_value=1,
+        max_value=MAX_ORDER_QUANTITY,
+        initial=1,
+        widget=forms.NumberInput(attrs={'min': 1, 'max': MAX_ORDER_QUANTITY}),
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        field = self.fields['menu_item']
+        # only active items that have a recipe can be ordered
+        field.queryset = (MenuItem.objects
+                          .filter(is_active=True, recipe_lines__isnull=False)
+                          .distinct()
+                          .prefetch_related('recipe_lines__ingredient')
+                          .order_by('name'))
+        field.label_from_instance = self.make_label
+        field.error_messages['invalid_choice'] = (
+            'Choose an item from the list. Inactive items and items without a recipe cannot be ordered.'
+        )
+
+    @staticmethod
+    def make_label(item):
+        servings, _ = item.availability()
+        label = f'{item.name} - ₹{item.price}'
+        if servings == 0:
+            label += ' (out of stock)'
+        return label
+
+
+class OrderItemQuantityForm(forms.Form):
+    quantity = forms.IntegerField(min_value=1, max_value=MAX_ORDER_QUANTITY)

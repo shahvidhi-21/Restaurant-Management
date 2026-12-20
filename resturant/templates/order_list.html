@@ -9,6 +9,7 @@
             {% if user.is_superuser %}Every order placed in the restaurant.{% else %}Orders you have created.{% endif %}
         </p>
     </div>
+    <a href="{% url 'order_create' %}" class="btn btn-primary"><i class="bi bi-plus-lg"></i> New order</a>
 </div>
 
 <form method="get" class="row g-2 mb-3">
@@ -50,12 +51,13 @@
                     <th>Total</th>
                     <th>Status</th>
                     {% if user.is_superuser %}<th>Created by</th>{% endif %}
+                    <th class="text-end">Actions</th>
                 </tr>
             </thead>
             <tbody>
                 {% for order in page_obj %}
                 <tr>
-                    <td class="fw-semibold">#{{ order.id }}</td>
+                    <td class="fw-semibold"><a href="{% url 'order_detail' order.id %}" class="text-decoration-none">#{{ order.id }}</a></td>
                     <td class="text-muted">{{ order.created_at|date:"d M Y, H:i" }}</td>
                     <td>{{ order.customer_name|default:"-" }}</td>
                     <td>
@@ -65,6 +67,9 @@
                     <td>₹{{ order.total_amount|floatformat:2 }}</td>
                     <td><span class="status-badge status-{{ order.status }}">{{ order.get_status_display }}</span></td>
                     {% if user.is_superuser %}<td>{{ order.created_by.username }}</td>{% endif %}
+                    <td class="text-end">
+                        <a href="{% url 'order_detail' order.id %}" class="btn btn-sm btn-outline-primary">View</a>
+                    </td>
                 </tr>
                 {% empty %}
                 <tr>

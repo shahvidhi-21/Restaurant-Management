@@ -27,4 +27,10 @@ urlpatterns = [
     path('recipe-lines/<int:id>/delete/', views.recipe_line_delete, name='recipe_line_delete'),
 
     path('orders/', views.order_list, name='order_list'),
+    path('orders/new/', views.order_create, name='order_create'),
+    path('orders/<int:id>/', views.order_detail, name='order_detail'),
+    path('orders/<int:id>/edit/', views.order_edit, name='order_edit'),
+    path('orders/<int:id>/items/add/', views.order_add_item, name='order_add_item'),
+    path('order-items/<int:id>/update/', views.order_item_update, name='order_item_update'),
+    path('order-items/<int:id>/delete/', views.order_item_delete, name='order_item_delete'),
 ]
