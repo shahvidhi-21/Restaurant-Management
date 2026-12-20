@@ -15,10 +15,12 @@ from .forms import (LoginForm, IngridentForm, StaffCreateForm, StaffEditForm,
 
 from django.contrib.auth.models import User
 from django.core.paginator import Paginator
-from django.db.models import Q,F, ProtectedError,Count
+from django.db.models import Q,F, ProtectedError,Count,Sum
 from .services import OrderError, confirm_order, complete_order, cancel_order
 from datetime import date
 from urllib.parse import urlencode
+from decimal import Decimal
+from django.utils import timezone
 
 from .models import Ingrident,MenuItem,Recipe,Order,OrderItem
 from .forms import IngridentForm
@@ -69,7 +71,51 @@ def login_user(request):
 
 @login_required
 def home(request):
-    return render(request, 'home.html')
+    low_stock = Ingrident.objects.filter(
+        quantity__lte=F('low_stock_threshold')
+    ).order_by('quantity', 'name')
+
+    context = {
+        'low_stock_count': low_stock.count(),
+        'low_stock_items': list(low_stock[:5]),
+    }
+
+    if request.user.is_superuser:
+        # one query: conditional counts and a conditional sum
+        stats = Order.objects.aggregate(
+            total=Count('id'),
+            pending=Count('id', filter=Q(status=Order.PENDING)),
+            confirmed=Count('id', filter=Q(status=Order.CONFIRMED)),
+            completed=Count('id', filter=Q(status=Order.COMPLETED)),
+            cancelled=Count('id', filter=Q(status=Order.CANCELLED)),
+            revenue=Sum('total_amount', filter=Q(status=Order.COMPLETED)),
+        )
+        stats['revenue'] = stats['revenue'] or Decimal('0.00')
+
+        breakdown = []
+        for key, label in Order.STATUS_CHOICES:
+            count = stats[key]
+            percent = round(count * 100 / stats['total'], 1) if stats['total'] else 0
+            breakdown.append({'key': key, 'label': label, 'count': count, 'pct': percent})
+
+        context.update({
+            'stats': stats,
+            'breakdown': breakdown,
+            'recent_orders': list(Order.objects.select_related('created_by')[:5]),
+        })
+    else:
+        mine = Order.objects.filter(created_by=request.user)
+        today = timezone.localdate()
+        context.update({
+            'my_stats': mine.aggregate(
+                pending=Count('id', filter=Q(status=Order.PENDING)),
+                confirmed=Count('id', filter=Q(status=Order.CONFIRMED)),
+                today=Count('id', filter=Q(created_at__date=today)),
+            ),
+            'recent_orders': list(mine.select_related('created_by')[:5]),
+        })
+
+    return render(request, 'home.html', context)
 
 @require_POST
 def logout_user(request):

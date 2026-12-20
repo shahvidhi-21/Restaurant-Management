@@ -294,3 +294,16 @@ body.auth .content { flex: 0 1 auto; max-width: 460px; padding: 1.5rem 1rem; }
     .content { padding: 0; max-width: none; }
     .card { box-shadow: none; border: 0; }
 }
+
+/* Dashboard */
+.stat-link { display: block; height: 100%; color: inherit; text-decoration: none; }
+.stat-link:hover .card { box-shadow: 0 4px 14px rgba(16, 24, 40, .10); }
+.icon-box-danger { background: var(--danger-soft); color: var(--danger); }
+
+.status-bar { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: #EEF0F2; }
+.status-bar span { display: block; height: 100%; }
+.seg-pending { background: var(--warning); }
+.seg-confirmed { background: var(--info); }
+.seg-completed { background: var(--success); }
+.seg-cancelled { background: var(--danger); }
+.legend-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: .4rem; }

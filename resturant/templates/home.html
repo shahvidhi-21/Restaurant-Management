@@ -1,84 +1,192 @@
 {% extends 'base.html' %}
+{% load l10n %}
 {% block title %}Dashboard{% endblock %}
 
 {% block content %}
 <div class="card hero-card mb-4">
-    <div class="card-body p-4">
-        <span class="hero-kicker">
-            {% if user.is_superuser %}Admin dashboard{% else %}Staff dashboard{% endif %}
-        </span>
-        <h2 class="mt-1 mb-1">Welcome back, {{ user.first_name|default:user.username }}</h2>
-        <p class="hero-text">
-            {% if user.is_superuser %}
-            Keep an eye on stock levels and keep the kitchen running smoothly.
-            {% else %}
-            Check what is in stock and keep service moving.
-            {% endif %}
-        </p>
+    <div class="card-body p-4 d-flex justify-content-between align-items-center flex-wrap gap-3">
+        <div>
+            <span class="hero-kicker">
+                {% if user.is_superuser %}Admin dashboard{% else %}Staff dashboard{% endif %}
+            </span>
+            <h2 class="mt-1 mb-1">Welcome back, {{ user.first_name|default:user.username }}</h2>
+            <p class="hero-text">
+                {% if user.is_superuser %}
+                    Here is how the restaurant is doing right now.
+                {% else %}
+                    Here is a quick look at your orders and the stock that needs attention.
+                {% endif %}
+            </p>
+        </div>
+        <a href="{% url 'order_create' %}" class="btn btn-light"><i class="bi bi-plus-lg"></i> New order</a>
     </div>
 </div>
 
+{% if user.is_superuser %}
+<div class="row g-3 mb-4">
+    <div class="col-sm-6 col-xl-3">
+        <a href="{% url 'order_list' %}" class="stat-link">
+            <div class="card h-100"><div class="card-body d-flex align-items-center gap-3">
+                <span class="icon-box"><i class="bi bi-receipt"></i></span>
+                <div>
+                    <div class="stat-label">Total orders</div>
+                    <div class="stat-value">{{ stats.total }}</div>
+                </div>
+            </div></div>
+        </a>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <a href="{% url 'order_list' %}?status=completed" class="stat-link">
+            <div class="card h-100"><div class="card-body d-flex align-items-center gap-3">
+                <span class="icon-box icon-box-success"><i class="bi bi-cash-stack"></i></span>
+                <div>
+                    <div class="stat-label">Completed order revenue</div>
+                    <div class="stat-value">₹{{ stats.revenue|floatformat:2 }}</div>
+                </div>
+            </div></div>
+        </a>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <a href="{% url 'order_list' %}?status=pending" class="stat-link">
+            <div class="card h-100"><div class="card-body d-flex align-items-center gap-3">
+                <span class="icon-box icon-box-warning"><i class="bi bi-hourglass-split"></i></span>
+                <div>
+                    <div class="stat-label">Pending orders</div>
+                    <div class="stat-value">{{ stats.pending }}</div>
+                </div>
+            </div></div>
+        </a>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <a href="{% url 'ingredient_list' %}?status=low" class="stat-link">
+            <div class="card h-100"><div class="card-body d-flex align-items-center gap-3">
+                <span class="icon-box icon-box-danger"><i class="bi bi-exclamation-triangle"></i></span>
+                <div>
+                    <div class="stat-label">Low-stock ingredients</div>
+                    <div class="stat-value">{{ low_stock_count }}</div>
+                </div>
+            </div></div>
+        </a>
+    </div>
+</div>
+
+<div class="card mb-4">
+    <div class="card-body">
+        <div class="d-flex justify-content-between align-items-center mb-2">
+            <h5 class="mb-0">Orders by status</h5>
+            <span class="text-muted small">{{ stats.total }} total</span>
+        </div>
+        <div class="status-bar mb-3">
+            {% for seg in breakdown %}{% if seg.count %}<span class="seg-{{ seg.key }}"
+                style="width: {{ seg.pct|unlocalize }}%" title="{{ seg.label }}: {{ seg.count }}"></span>{% endif %}{% endfor %}
+        </div>
+        <div class="d-flex flex-wrap gap-4 small">
+            {% for seg in breakdown %}
+                <span><span class="legend-dot seg-{{ seg.key }}"></span>{{ seg.label }} <strong>{{ seg.count }}</strong></span>
+            {% endfor %}
+        </div>
+    </div>
+</div>
+
+{% else %}
+<div class="row g-3 mb-4">
+    <div class="col-sm-6 col-xl-4">
+        <a href="{% url 'order_list' %}?status=pending" class="stat-link">
+            <div class="card h-100"><div class="card-body d-flex align-items-center gap-3">
+                <span class="icon-box icon-box-warning"><i class="bi bi-hourglass-split"></i></span>
+                <div>
+                    <div class="stat-label">My pending orders</div>
+                    <div class="stat-value">{{ my_stats.pending }}</div>
+                </div>
+            </div></div>
+        </a>
+    </div>
+    <div class="col-sm-6 col-xl-4">
+        <a href="{% url 'order_list' %}?status=confirmed" class="stat-link">
+            <div class="card h-100"><div class="card-body d-flex align-items-center gap-3">
+                <span class="icon-box"><i class="bi bi-fire"></i></span>
+                <div>
+                    <div class="stat-label">My confirmed orders</div>
+                    <div class="stat-value">{{ my_stats.confirmed }}</div>
+                </div>
+            </div></div>
+        </a>
+    </div>
+    <div class="col-sm-6 col-xl-4">
+        <a href="{% url 'order_list' %}" class="stat-link">
+            <div class="card h-100"><div class="card-body d-flex align-items-center gap-3">
+                <span class="icon-box icon-box-success"><i class="bi bi-calendar-check"></i></span>
+                <div>
+                    <div class="stat-label">My orders today</div>
+                    <div class="stat-value">{{ my_stats.today }}</div>
+                </div>
+            </div></div>
+        </a>
+    </div>
+</div>
+{% endif %}
+
 <div class="row g-3">
-    <div class="col-md-6 col-xl-4">
-        <div class="card quick-card h-100">
+    <div class="col-lg-7">
+        <div class="card table-card h-100">
+            <div class="card-body pb-2 d-flex justify-content-between align-items-center">
+                <h5 class="mb-0">Recent orders</h5>
+                <a href="{% url 'order_list' %}" class="small">View all</a>
+            </div>
+            {% if recent_orders %}
+            <div class="table-responsive">
+                <table class="table table-hover align-middle">
+                    <thead>
+                        <tr><th>Order</th><th>Customer</th><th>Total</th><th>Status</th><th>Placed</th></tr>
+                    </thead>
+                    <tbody>
+                        {% for order in recent_orders %}
+                        <tr>
+                            <td class="fw-semibold"><a href="{% url 'order_detail' order.id %}" class="text-decoration-none">#{{ order.id }}</a></td>
+                            <td>{{ order.customer_name|default:"-" }}</td>
+                            <td>₹{{ order.total_amount|floatformat:2 }}</td>
+                            <td><span class="status-badge status-{{ order.status }}">{{ order.get_status_display }}</span></td>
+                            <td class="text-muted">{{ order.created_at|date:"d M, H:i" }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+                <div class="px-3 pb-3 text-muted">No orders yet.</div>
+            {% endif %}
+        </div>
+    </div>
+
+    <div class="col-lg-5">
+        <div class="card h-100">
             <div class="card-body">
-                <span class="icon-box mb-3"><i class="bi bi-basket"></i></span>
-                <h5 class="mb-1">Ingredients</h5>
-                <p class="text-muted mb-3">
-                    {% if user.is_superuser %}
-                    Manage ingredient stock and low-stock limits.
-                    {% else %}
-                    View current ingredient stock.
+                <div class="d-flex justify-content-between align-items-center mb-3">
+                    <h5 class="mb-0">Needs restocking</h5>
+                    <a href="{% url 'ingredient_list' %}?status=low" class="small">View all</a>
+                </div>
+                {% if low_stock_items %}
+                    {% for item in low_stock_items %}
+                    <div class="d-flex justify-content-between align-items-center py-2 {% if not forloop.last %}border-bottom{% endif %}">
+                        <div>
+                            <div class="fw-semibold">{{ item.name }}</div>
+                            <div class="text-muted small">{{ item.quantity }} {{ item.unit }} left &middot; limit {{ item.low_stock_threshold }}</div>
+                        </div>
+                        {% if item.quantity == 0 %}
+                            <span class="status-badge status-cancelled">Out of stock</span>
+                        {% else %}
+                            <span class="status-badge status-low">Low</span>
+                        {% endif %}
+                    </div>
+                    {% endfor %}
+                    {% if low_stock_count > low_stock_items|length %}
+                        <p class="text-muted small mt-3 mb-0">and {{ low_stock_count }} in total.</p>
                     {% endif %}
-                </p>
-                <a href="{% url 'ingredient_list' %}" class="btn btn-primary btn-sm">Open</a>
+                {% else %}
+                    <p class="text-muted mb-0"><i class="bi bi-check2-circle text-success"></i> Every ingredient is well stocked.</p>
+                {% endif %}
             </div>
         </div>
     </div>
-    <div class="col-md-6 col-xl-4">
-        <div class="card quick-card h-100">
-            <div class="card-body">
-                <span class="icon-box mb-3"><i class="bi bi-journal-text"></i></span>
-                <h5 class="mb-1">Menu</h5>
-                <p class="text-muted mb-3">
-                    {% if user.is_superuser %}
-                    Manage menu items, prices and availability.
-                    {% else %}
-                    Browse the items you can sell today.
-                    {% endif %}
-                </p>
-                <a href="{% url 'menu_list' %}" class="btn btn-primary btn-sm">Open</a>
-            </div>
-        </div>
-    </div>
-    <div class="col-md-6 col-xl-4">
-        <div class="card quick-card h-100">
-            <div class="card-body">
-                <span class="icon-box mb-3"><i class="bi bi-receipt"></i></span>
-                <h5 class="mb-1">Orders</h5>
-                <p class="text-muted mb-3">
-                    {% if user.is_superuser %}
-                    View and manage every order.
-                    {% else %}
-                    View and manage your own orders.
-                    {% endif %}
-                </p>
-                <a href="{% url 'order_list' %}" class="btn btn-primary btn-sm">Open</a>
-                <a href="{% url 'order_create' %}" class="btn btn-outline-primary btn-sm ms-1">New order</a>
-            </div>
-        </div>
-    </div>
-    {% if user.is_superuser %}
-    <div class="col-md-6 col-xl-4">
-        <div class="card quick-card h-100">
-            <div class="card-body">
-                <span class="icon-box icon-box-gold mb-3"><i class="bi bi-people"></i></span>
-                <h5 class="mb-1">Users</h5>
-                <p class="text-muted mb-3">Create staff accounts, reset passwords and manage access.</p>
-                <a href="{% url 'user_list' %}" class="btn btn-primary btn-sm">Open</a>
-            </div>
-        </div>
-    </div>
-    {% endif %}
 </div>
 {% endblock %}

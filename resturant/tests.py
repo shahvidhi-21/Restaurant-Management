@@ -7,7 +7,7 @@ from django.urls import reverse
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from .models import Ingrident, MenuItem, Recipe, Order, OrderItem, OrderConsumption
-from datetime import datetime
+from datetime import datetime, timedelta
 from django.utils import timezone
 from django.db import IntegrityError, connection, transaction
 from django.db.models import ProtectedError
@@ -2084,3 +2084,154 @@ class OrderFiltersAndReceiptTests(TestCase):
         pending = self.client.get(reverse('order_detail', args=[self.a.id]))
         self.assertContains(confirmed, reverse('order_receipt', args=[self.b.id]))
         self.assertNotContains(pending, reverse('order_receipt', args=[self.a.id]))
+
+class DashboardTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_superuser('admin', 'a@example.com', 'pass12345')
+        self.staff = User.objects.create_user('staff', password='pass12345')
+        self.staff2 = User.objects.create_user('staff2', password='pass12345')
+        Ingrident.objects.create(name='Rice', unit='g', quantity=2000, low_stock_threshold=10)
+        Ingrident.objects.create(name='Salt', unit='g', quantity=11, low_stock_threshold=10)    # just above the limit
+        Ingrident.objects.create(name='Oil', unit='ml', quantity=10, low_stock_threshold=10)    # exactly at the limit
+        Ingrident.objects.create(name='Bread', unit='pcs', quantity=8, low_stock_threshold=10)
+        Ingrident.objects.create(name='Sugar', unit='g', quantity=0, low_stock_threshold=10)
+
+    def order(self, status=Order.PENDING, total='0.00', user=None):
+        return Order.objects.create(created_by=user or self.staff, order_type=Order.TAKEAWAY,
+                                    status=status, total_amount=Decimal(total))
+
+    def home(self, username):
+        self.client.login(username=username, password='pass12345')
+        response = self.client.get(reverse('home'))
+        self.assertEqual(response.status_code, 200)
+        return response
+
+    def test_dashboard_requires_login(self):
+        self.assertEqual(self.client.get(reverse('home')).status_code, 302)
+
+    # ---------- admin numbers ----------
+    def test_admin_stats(self):
+        self.order(Order.COMPLETED, '720.00')
+        self.order(Order.COMPLETED, '360.00')
+        self.order(Order.CONFIRMED, '500.00')
+        self.order(Order.PENDING, '100.00')
+        self.order(Order.PENDING, '50.00')
+        self.order(Order.CANCELLED, '999.00')
+        stats = self.home('admin').context['stats']
+        self.assertEqual(stats['total'], 6)
+        self.assertEqual(stats['pending'], 2)
+        self.assertEqual(stats['confirmed'], 1)
+        self.assertEqual(stats['completed'], 2)
+        self.assertEqual(stats['cancelled'], 1)
+
+    def test_revenue_counts_completed_orders_only(self):
+        self.order(Order.COMPLETED, '720.00')
+        self.order(Order.COMPLETED, '360.00')
+        self.order(Order.CONFIRMED, '500.00')
+        self.order(Order.PENDING, '100.00')
+        self.order(Order.CANCELLED, '999.00')
+        response = self.home('admin')
+        self.assertEqual(response.context['stats']['revenue'], Decimal('1080.00'))
+        self.assertContains(response, '1080.00')
+
+    def test_empty_system_shows_zeroes_without_errors(self):
+        response = self.home('admin')
+        self.assertEqual(response.context['stats']['total'], 0)
+        self.assertEqual(response.context['stats']['revenue'], Decimal('0.00'))
+        self.assertEqual([b['pct'] for b in response.context['breakdown']], [0, 0, 0, 0])
+        self.assertContains(response, 'No orders yet')
+
+    def test_status_breakdown_percentages(self):
+        for status in (Order.PENDING, Order.CONFIRMED, Order.COMPLETED, Order.CANCELLED):
+            self.order(status)
+        breakdown = self.home('admin').context['breakdown']
+        self.assertEqual({b['label']: b['pct'] for b in breakdown},
+                         {'Pending': 25.0, 'Confirmed': 25.0, 'Completed': 25.0, 'Cancelled': 25.0})
+
+    def test_admin_page_shows_the_four_required_cards_and_links(self):
+        response = self.home('admin')
+        for label in ('Total orders', 'Completed order revenue', 'Pending orders', 'Low-stock ingredients'):
+            self.assertContains(response, label)
+        self.assertContains(response, '?status=pending')
+        self.assertContains(response, '?status=low')
+
+    # ---------- low stock ----------
+    def test_low_stock_includes_the_boundary_and_is_sorted(self):
+        context = self.home('admin').context
+        names = [i.name for i in context['low_stock_items']]
+        self.assertEqual(names, ['Sugar', 'Bread', 'Oil'])       # 0, 8, 10. Not Salt (11) or Rice
+        self.assertEqual(context['low_stock_count'], 3)
+
+    def test_out_of_stock_and_low_badges(self):
+        response = self.home('admin')
+        self.assertContains(response, 'Out of stock')
+        self.assertContains(response, 'status-low')
+
+    def test_low_stock_list_is_limited_to_five_but_count_is_total(self):
+        for n in range(4):
+            Ingrident.objects.create(name=f'Spice {n}', unit='g', quantity=1, low_stock_threshold=10)
+        context = self.home('admin').context
+        self.assertEqual(len(context['low_stock_items']), 5)
+        self.assertEqual(context['low_stock_count'], 7)
+
+    def test_dashboard_follows_live_stock_changes(self):
+        self.assertEqual(self.home('admin').context['low_stock_count'], 3)
+        Ingrident.objects.filter(name='Rice').update(quantity=5)
+        self.assertEqual(self.client.get(reverse('home')).context['low_stock_count'], 4)
+
+    def test_everything_well_stocked_message(self):
+        Ingrident.objects.filter(quantity__lte=10).update(quantity=500)
+        response = self.home('admin')
+        self.assertEqual(response.context['low_stock_count'], 0)
+        self.assertContains(response, 'well stocked')
+
+    # ---------- recent orders ----------
+    def test_recent_orders_are_the_newest_five(self):
+        orders = [self.order() for _ in range(7)]
+        ids = [o.id for o in self.home('admin').context['recent_orders']]
+        self.assertEqual(ids, [o.id for o in reversed(orders)][:5])
+
+    # ---------- staff view ----------
+    def test_staff_sees_only_their_own_numbers(self):
+        self.order(Order.PENDING, user=self.staff)
+        self.order(Order.PENDING, user=self.staff)
+        self.order(Order.CONFIRMED, user=self.staff)
+        self.order(Order.PENDING, user=self.staff2)
+        self.order(Order.COMPLETED, '5000.00', user=self.staff2)
+        response = self.home('staff')
+        self.assertEqual(response.context['my_stats']['pending'], 2)
+        self.assertEqual(response.context['my_stats']['confirmed'], 1)
+        self.assertEqual(response.context['my_stats']['today'], 3)
+        self.assertNotIn('stats', response.context)
+
+    def test_staff_do_not_see_revenue_or_other_peoples_recent_orders(self):
+        self.order(Order.COMPLETED, '5000.00', user=self.staff2)
+        mine = self.order(Order.PENDING, user=self.staff)
+        response = self.home('staff')
+        self.assertNotContains(response, 'Completed order revenue')
+        self.assertNotContains(response, '5000.00')
+        self.assertContains(response, 'My pending orders')
+        self.assertEqual([o.id for o in response.context['recent_orders']], [mine.id])
+
+    def test_orders_from_earlier_days_are_not_counted_as_today(self):
+        self.order(user=self.staff)
+        old = self.order(user=self.staff)
+        Order.objects.filter(pk=old.pk).update(created_at=timezone.now() - timedelta(days=3))
+        self.assertEqual(self.home('staff').context['my_stats']['today'], 1)
+
+    def test_staff_can_see_the_low_stock_list(self):
+        response = self.home('staff')
+        self.assertEqual(response.context['low_stock_count'], 3)
+        self.assertContains(response, 'Needs restocking')
+
+    # ---------- efficiency ----------
+    def test_query_count_does_not_grow_with_orders(self):
+        self.order()
+        self.home('admin')                                               # warm up
+        with CaptureQueriesContext(connection) as small:
+            self.client.get(reverse('home'))
+        for _ in range(8):
+            self.order(Order.COMPLETED, '100.00')
+        with CaptureQueriesContext(connection) as large:
+            self.client.get(reverse('home'))
+        self.assertEqual(len(small), len(large))
