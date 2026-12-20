@@ -192,3 +192,5 @@ class OrderConsumption(models.Model):
 
     def __str__(self):
         return f'{self.order}: {self.quantity_consumed} {self.ingredient.unit} {self.ingredient.name}'
+
+# Stock Movement History

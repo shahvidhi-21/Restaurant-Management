@@ -272,3 +272,25 @@ body.auth .content { flex: 0 1 auto; max-width: 460px; padding: 1.5rem 1rem; }
 /* Checkboxes and switches */
 .form-check-input:checked { background-color: var(--emerald); border-color: var(--emerald); }
 .form-check-input:focus { border-color: var(--emerald); box-shadow: 0 0 0 .2rem rgba(40, 125, 101, .18); }
+
+/* Status tabs */
+.nav-pills { --bs-nav-pills-link-active-bg: var(--emerald); }
+.nav-pills .nav-link { color: var(--text); font-weight: 500; border-radius: var(--radius-sm); }
+.nav-pills .nav-link:hover { background: rgba(40, 125, 101, .08); }
+.nav-pills .nav-link.active { color: #fff; }
+.tab-count {
+    margin-left: .3rem; padding: .05rem .5rem; border-radius: 999px;
+    background: rgba(0, 0, 0, .08); font-size: .72rem; font-weight: 600;
+}
+.nav-link.active .tab-count { background: rgba(255, 255, 255, .25); }
+
+/* Receipt and printing */
+.receipt { max-width: 440px; margin: 0 auto; }
+.receipt h3 { text-align: center; }
+@media print {
+    .sidebar, .topbar, .sidebar-backdrop, .no-print, .alert { display: none !important; }
+    body.app .app-main { margin-left: 0 !important; }
+    body { background: #fff; }
+    .content { padding: 0; max-width: none; }
+    .card { box-shadow: none; border: 0; }
+}

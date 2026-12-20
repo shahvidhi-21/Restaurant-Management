@@ -158,6 +158,11 @@
                 {% if can_edit %}
                     <a href="{% url 'order_edit' order.id %}" class="btn btn-outline-primary btn-sm w-100 mt-2">Edit details</a>
                 {% endif %}
+                {% if order.is_confirmed or order.is_completed %}
+                    <a href="{% url 'order_receipt' order.id %}" class="btn btn-outline-secondary btn-sm w-100 mt-2">
+                        <i class="bi bi-printer"></i> Receipt
+                    </a>
+                {% endif %}
             </div>
         </div>
 

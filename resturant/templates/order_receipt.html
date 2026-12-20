@@ -1,0 +1,62 @@
+{% extends 'base.html' %}
+{% block title %}Receipt #{{ order.id }}{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3 no-print">
+    <a href="{% url 'order_detail' order.id %}" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> Back to order</a>
+    <button type="button" class="btn btn-primary" onclick="window.print()"><i class="bi bi-printer"></i> Print</button>
+</div>
+
+<div class="card receipt">
+    <div class="card-body p-4">
+        <h3 class="mb-0">Restaurant Manager</h3>
+        <p class="text-center text-muted small mb-3">Receipt</p>
+        <hr>
+
+        <div class="d-flex justify-content-between small mb-1">
+            <span class="text-muted">Order</span><span class="fw-semibold">#{{ order.id }}</span>
+        </div>
+        <div class="d-flex justify-content-between small mb-1">
+            <span class="text-muted">Date</span><span>{{ order.created_at|date:"d M Y, H:i" }}</span>
+        </div>
+        <div class="d-flex justify-content-between small mb-1">
+            <span class="text-muted">Type</span>
+            <span>{{ order.get_order_type_display }}{% if order.table_number %}, table {{ order.table_number }}{% endif %}</span>
+        </div>
+        {% if order.customer_name %}
+        <div class="d-flex justify-content-between small mb-1">
+            <span class="text-muted">Customer</span><span>{{ order.customer_name }}</span>
+        </div>
+        {% endif %}
+        <div class="d-flex justify-content-between small mb-1">
+            <span class="text-muted">Served by</span><span>{{ order.created_by.username }}</span>
+        </div>
+        <hr>
+
+        <table class="table table-sm mb-0">
+            <thead>
+                <tr><th>Item</th><th class="text-end">Qty</th><th class="text-end">Price</th><th class="text-end">Amount</th></tr>
+            </thead>
+            <tbody>
+                {% for item in items %}
+                <tr>
+                    <td>{{ item.menu_item.name }}</td>
+                    <td class="text-end">{{ item.quantity }}</td>
+                    <td class="text-end">₹{{ item.unit_price|floatformat:2 }}</td>
+                    <td class="text-end">₹{{ item.line_total|floatformat:2 }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+            <tfoot>
+                <tr>
+                    <td colspan="3" class="text-end fw-bold">Total</td>
+                    <td class="text-end fw-bold">₹{{ order.total_amount|floatformat:2 }}</td>
+                </tr>
+            </tfoot>
+        </table>
+
+        <hr>
+        <p class="text-center text-muted small mb-0">Thank you for dining with us.</p>
+    </div>
+</div>
+{% endblock %}

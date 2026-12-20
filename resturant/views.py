@@ -17,6 +17,8 @@ from django.contrib.auth.models import User
 from django.core.paginator import Paginator
 from django.db.models import Q,F, ProtectedError,Count
 from .services import OrderError, confirm_order, complete_order, cancel_order
+from datetime import date
+from urllib.parse import urlencode
 
 from .models import Ingrident,MenuItem,Recipe,Order,OrderItem
 from .forms import IngridentForm
@@ -455,22 +457,42 @@ def recipe_line_delete(request, id):
     return redirect('menu_recipe', id=menu_item_id)
 
 # Order management views
+def parse_date(text):
+    """Turn '2026-12-15' into a date, or None if it is empty or invalid."""
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
+    
 @login_required
 def order_list(request):
-    orders = Order.objects.select_related('created_by').order_by('-created_at', '-id')
-
-    # Staff only ever see their own orders
+    # Everything this person is allowed to see. Staff: only their own orders.
+    scope = Order.objects.all()
     if not request.user.is_superuser:
-        orders = orders.filter(created_by=request.user)
+        scope = scope.filter(created_by=request.user)
 
     status = request.GET.get('status', '')
     order_type = request.GET.get('type', '')
     q = request.GET.get('q', '').strip()
+    start = parse_date(request.GET.get('date_from', ''))
+    end = parse_date(request.GET.get('date_to', ''))
 
-    if status in dict(Order.STATUS_CHOICES):
+    if status not in dict(Order.STATUS_CHOICES):
+        status = ''
+    if order_type not in dict(Order.TYPE_CHOICES):
+        order_type = ''
+    if start and end and start > end:
+        start, end = end, start                       # forgive a reversed range
+
+    orders = scope.select_related('created_by').order_by('-created_at', '-id')
+    if status:
         orders = orders.filter(status=status)
-    if order_type in dict(Order.TYPE_CHOICES):
+    if order_type:
         orders = orders.filter(order_type=order_type)
+    if start:
+        orders = orders.filter(created_at__date__gte=start)
+    if end:
+        orders = orders.filter(created_at__date__lte=end)
     if q:
         query = Q(customer_name__icontains=q)
         if q.isdigit() and len(q) <= 9:
@@ -478,6 +500,32 @@ def order_list(request):
         if request.user.is_superuser:
             query |= Q(created_by__username__icontains=q)
         orders = orders.filter(query)
+
+    # Status tabs: counts come from the whole scope, links keep the other filters
+    counts = {row['status']: row['n']
+              for row in scope.order_by().values('status').annotate(n=Count('id'))}
+    keep = {}
+    if q:
+        keep['q'] = q
+    if order_type:
+        keep['type'] = order_type
+    if start:
+        keep['date_from'] = start.isoformat()
+    if end:
+        keep['date_to'] = end.isoformat()
+
+    def tab_url(value):
+        params = dict(keep)
+        if value:
+            params['status'] = value
+        return '?' + urlencode(params)
+
+    status_tabs = [{'value': '', 'label': 'All', 'count': sum(counts.values()), 'url': tab_url('')}]
+    for value, label in Order.STATUS_CHOICES:
+        status_tabs.append({'value': value, 'label': label,
+                            'count': counts.get(value, 0), 'url': tab_url(value)})
+    for tab in status_tabs:
+        tab['active'] = tab['value'] == status
 
     paginator = Paginator(orders, 10)
     page_obj = paginator.get_page(request.GET.get('page'))
@@ -487,7 +535,9 @@ def order_list(request):
         'q': q,
         'status': status,
         'order_type': order_type,
-        'statuses': Order.STATUS_CHOICES,
+        'date_from': start.isoformat() if start else '',
+        'date_to': end.isoformat() if end else '',
+        'status_tabs': status_tabs,
         'types': Order.TYPE_CHOICES,
     })
 
@@ -692,3 +742,13 @@ def order_cancel(request, id):
         else:
             messages.success(request, f'Order #{order.id} cancelled.')
     return redirect('order_detail', id=order.id)
+
+@login_required
+def order_receipt(request, id):
+    order = get_order_for_user(request, id)           # staff: own orders only
+    if order.status not in (Order.CONFIRMED, Order.COMPLETED):
+        messages.error(request, 'A receipt is available once the order is confirmed.')
+        return redirect('order_detail', id=order.id)
+
+    items = list(order.items.select_related('menu_item').order_by('menu_item__name'))
+    return render(request, 'order_receipt.html', {'order': order, 'items': items})

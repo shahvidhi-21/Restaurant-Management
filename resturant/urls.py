@@ -36,4 +36,5 @@ urlpatterns = [
     path('orders/<int:id>/confirm/', views.order_confirm, name='order_confirm'),
     path('orders/<int:id>/complete/', views.order_complete, name='order_complete'),
     path('orders/<int:id>/cancel/', views.order_cancel, name='order_cancel'),
+    path('orders/<int:id>/receipt/', views.order_receipt, name='order_receipt'),
 ]

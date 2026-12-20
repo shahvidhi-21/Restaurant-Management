@@ -7,7 +7,8 @@ from django.urls import reverse
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from .models import Ingrident, MenuItem, Recipe, Order, OrderItem, OrderConsumption
-
+from datetime import datetime
+from django.utils import timezone
 from django.db import IntegrityError, connection, transaction
 from django.db.models import ProtectedError
 from django.test.utils import CaptureQueriesContext
@@ -1939,3 +1940,147 @@ class OrderLifecycleTests(TestCase):
         self.assertEqual(self.stock(), self.START)                      # not restored a second time
         order.refresh_from_db()
         self.assertEqual(order.status, Order.CANCELLED)
+
+class OrderFiltersAndReceiptTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_superuser('admin', 'a@example.com', 'pass12345')
+        self.staff = User.objects.create_user('staff', password='pass12345')
+        self.staff2 = User.objects.create_user('staff2', password='pass12345')
+        self.pr = MenuItem.objects.create(name='Paneer Rice', category='main', price=Decimal('180.00'))
+        self.ps = MenuItem.objects.create(name='Paneer Sandwich', category='snack', price=Decimal('120.00'))
+
+        self.a = self.make_order(self.staff, datetime(2026, 12, 10, 12, 0), customer_name='Anya')
+        self.b = self.make_order(self.staff, datetime(2026, 12, 15, 12, 0))
+        self.c = self.make_order(self.staff2, datetime(2026, 12, 20, 12, 0))
+        self.d = self.make_order(self.staff, datetime(2026, 12, 15, 23, 30))
+        Order.objects.filter(pk=self.b.pk).update(status=Order.CONFIRMED)
+        Order.objects.filter(pk=self.c.pk).update(status=Order.COMPLETED)
+        Order.objects.filter(pk=self.d.pk).update(status=Order.CANCELLED)
+
+    def make_order(self, user, when, **kwargs):
+        order = Order.objects.create(created_by=user, order_type=Order.TAKEAWAY, **kwargs)
+        Order.objects.filter(pk=order.pk).update(created_at=timezone.make_aware(when))
+        return order
+
+    def login(self, username):
+        self.client.login(username=username, password='pass12345')
+
+    def ids(self, **params):
+        response = self.client.get(reverse('order_list'), params)
+        self.assertEqual(response.status_code, 200)
+        return [o.id for o in response.context['page_obj']]
+
+    def fill(self, order):
+        OrderItem.objects.create(order=order, menu_item=self.pr, quantity=2, unit_price=Decimal('180.00'))
+        OrderItem.objects.create(order=order, menu_item=self.ps, quantity=3, unit_price=Decimal('120.00'))
+        order.recalculate_total()
+
+    # ---------- date filter ----------
+    def test_date_from(self):
+        self.login('admin')
+        self.assertEqual(self.ids(date_from='2026-12-15'), [self.c.id, self.d.id, self.b.id])
+
+    def test_date_to(self):
+        self.login('admin')
+        self.assertEqual(self.ids(date_to='2026-12-15'), [self.d.id, self.b.id, self.a.id])
+
+    def test_a_single_day_includes_late_evening_orders(self):
+        self.login('admin')
+        self.assertEqual(self.ids(date_from='2026-12-15', date_to='2026-12-15'), [self.d.id, self.b.id])
+
+    def test_next_day_excludes_the_late_evening_order(self):
+        self.login('admin')
+        self.assertEqual(self.ids(date_from='2026-12-16'), [self.c.id])
+
+    def test_reversed_range_is_corrected(self):
+        self.login('admin')
+        self.assertEqual(len(self.ids(date_from='2026-12-20', date_to='2026-12-10')), 4)
+
+    def test_invalid_dates_are_ignored(self):
+        self.login('admin')
+        self.assertEqual(len(self.ids(date_from='nonsense')), 4)
+        self.assertEqual(len(self.ids(date_to='2026-13-45')), 4)
+
+    def test_staff_dates_never_reveal_other_peoples_orders(self):
+        self.login('staff')
+        self.assertEqual(self.ids(), [self.d.id, self.b.id, self.a.id])
+        self.assertEqual(self.ids(date_from='2026-12-20'), [])
+
+    def test_date_and_status_filters_combine(self):
+        self.login('admin')
+        self.assertEqual(self.ids(date_from='2026-12-15', status='confirmed'), [self.b.id])
+
+    # ---------- status tabs ----------
+    def tab_counts(self, **params):
+        response = self.client.get(reverse('order_list'), params)
+        return {t['label']: t['count'] for t in response.context['status_tabs']}
+
+    def test_admin_tab_counts(self):
+        self.login('admin')
+        self.assertEqual(self.tab_counts(), {'All': 4, 'Pending': 1, 'Confirmed': 1,
+                                             'Completed': 1, 'Cancelled': 1})
+
+    def test_staff_tab_counts_only_include_their_orders(self):
+        self.login('staff')
+        self.assertEqual(self.tab_counts(), {'All': 3, 'Pending': 1, 'Confirmed': 1,
+                                             'Completed': 0, 'Cancelled': 1})
+
+    def test_tab_counts_ignore_other_filters(self):
+        self.login('admin')
+        self.assertEqual(self.tab_counts(q='anya')['All'], 4)
+
+    def test_active_tab_is_marked(self):
+        self.login('admin')
+        response = self.client.get(reverse('order_list'), {'status': 'confirmed'})
+        active = [t['label'] for t in response.context['status_tabs'] if t['active']]
+        self.assertEqual(active, ['Confirmed'])
+        response = self.client.get(reverse('order_list'))
+        active = [t['label'] for t in response.context['status_tabs'] if t['active']]
+        self.assertEqual(active, ['All'])
+
+    def test_tab_links_keep_the_other_filters(self):
+        self.login('admin')
+        response = self.client.get(reverse('order_list'), {'q': 'anya', 'date_from': '2026-12-01'})
+        tabs = {t['label']: t['url'] for t in response.context['status_tabs']}
+        self.assertIn('q=anya', tabs['Confirmed'])
+        self.assertIn('date_from=2026-12-01', tabs['Confirmed'])
+        self.assertIn('status=confirmed', tabs['Confirmed'])
+        self.assertNotIn('status=', tabs['All'])
+
+    # ---------- receipt ----------
+    def test_receipt_for_a_confirmed_order(self):
+        self.fill(self.b)
+        self.login('staff')
+        response = self.client.get(reverse('order_receipt', args=[self.b.id]))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Paneer Rice')
+        self.assertContains(response, 'Paneer Sandwich')
+        self.assertContains(response, '₹720.00')
+
+    def test_receipt_for_a_completed_order(self):
+        self.fill(self.c)
+        self.login('admin')
+        self.assertEqual(self.client.get(reverse('order_receipt', args=[self.c.id])).status_code, 200)
+
+    def test_no_receipt_for_pending_or_cancelled_orders(self):
+        self.login('staff')
+        for order in (self.a, self.d):
+            response = self.client.get(reverse('order_receipt', args=[order.id]))
+            self.assertRedirects(response, reverse('order_detail', args=[order.id]))
+
+    def test_receipt_is_private_to_the_owner_and_admin(self):
+        self.login('staff')
+        self.assertEqual(self.client.get(reverse('order_receipt', args=[self.c.id])).status_code, 404)
+        self.client.logout()
+        self.assertEqual(self.client.get(reverse('order_receipt', args=[self.b.id])).status_code, 302)
+
+    def test_unknown_receipt_gives_404(self):
+        self.login('admin')
+        self.assertEqual(self.client.get(reverse('order_receipt', args=[9999])).status_code, 404)
+
+    def test_receipt_button_only_on_confirmed_or_completed_orders(self):
+        self.login('staff')
+        confirmed = self.client.get(reverse('order_detail', args=[self.b.id]))
+        pending = self.client.get(reverse('order_detail', args=[self.a.id]))
+        self.assertContains(confirmed, reverse('order_receipt', args=[self.b.id]))
+        self.assertNotContains(pending, reverse('order_receipt', args=[self.a.id]))
